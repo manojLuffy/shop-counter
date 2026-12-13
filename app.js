@@ -10,11 +10,34 @@
 
   const fail = (m) => { const e = document.querySelector("#dlg[open] .err"); if (e) e.textContent = m; else toast(m); return false; }; // a message under a dialog can't be seen
 
+  /* ---------- looks: one color and icon per kind of category ---------- */
+  const svg = (p) => `<svg viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`;
+  const LOOKS = [
+    [/beer|\bale\b|lager|cider|seltzer/i, 1, '<path d="M6 8h9v12H6zM15 11h3v6h-3M9 12v5M12 12v5M6 8c-1-3 2-4 3-3 1-2 5-2 5 1 2 0 2 2 1 2"/>'],
+    [/wine|liquor|spirit|whisk|vodka/i, 2, '<path d="M8 3h8l1 6a5 5 0 0 1-10 0zM12 14v6M8 20h8"/>'],
+    [/drink|soda|water|juice|coffee|\btea\b|beverage/i, 3, '<path d="M6 8h12l-1.5 12h-9zM5 8h14M12 8l2-5h3"/>'],
+    [/snack|candy|chip|chocolate|cookie/i, 4, '<circle cx="12" cy="12" r="4.5"/><path d="M8 10L3 7.5v9L8 14M16 10l5-2.5v9L16 14"/>'],
+    [/grocer|food|dairy|produce|frozen|bakery/i, 5, '<path d="M4 10h16l-2 10H6zM8 10l3-6M16 10l-3-6M10 14v3M14 14v3"/>'],
+    [/home|house|clean|paper|kitchen/i, 6, '<path d="M4 11l8-7 8 7v9H4zM10 20v-6h4v6"/>'],
+    [/vape|pods?\b|liquid|tobacco|cigar|hookah|smok|wraps?\b|lighter|disposable/i, 7, '<path d="M12 3c1 4 5 5 5 10a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 1-3-1-5 1-9z"/>'],
+    [/health|beauty|medic|pharm|care/i, 8, '<path d="M9 4h6v5h5v6h-5v5H9v-5H4V9h5z"/>']
+  ];
+  const TAG = '<path d="M4 4h8l8 8-8 8-8-8z"/><circle cx="8.5" cy="8.5" r="1.2"/>';
+  const look = (c) => { // a name we don't know gets a tag icon, and always the same color
+    const l = LOOKS.find((x) => x[0].test(c || "")); if (l) return { k: l[1], icon: svg(l[2]) };
+    return { k: c ? 1 + [...c.toLowerCase()].reduce((a, x) => (a * 31 + x.charCodeAt(0)) % 997, 7) % 8 : 7, icon: svg(TAG) };
+  };
+  const badge = (i) => { const l = look(i.cat); return `<span class="ic k${l.k}">${l.icon}</span>`; };
+  const nameCell = (i) => `<td class="t">${badge(i)}<span>${esc(i.name)} <span class="sub">${esc(i.size)}</span></span></td>`;
+  const touch = matchMedia("(pointer:coarse)").matches; // on a tablet or phone, focusing the search box would pop up the keyboard
+  const ready = () => { if (!touch) $("#find").focus(); };
+  const done = (title, text, ms) => { const d = $("#done"); d.innerHTML = `<div>${svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>')}<b>${title}</b><span>${text}</span></div>`; d.classList.add("on"); clearTimeout(d.h); d.h = setTimeout(() => d.classList.remove("on"), ms); };
+
   /* ---------- storage ---------- */
   const STORES = ["items", "sales", "moves", "closes", "meta"], LISTS = STORES.slice(0, 4);
   const CFG = { shop: "", tax: null, target: 25, lead: {} }; // target margin %, and delivery days by supplier
   let db, items = [], sales = [], moves = [], closes = [], cfg = { ...CFG };
-  let cart = [], cat = "", pending = null, tab = "sell", showSales = 50;
+  let cart = [], cat = "", pending = null, tab = "sell", showSales = 50, ticketOpen = false;
   const drafts = {}; // typed counts and order amounts, kept while someone serves a customer
   const tabs = "BroadcastChannel" in window ? new BroadcastChannel("shop-counter" + (demo ? "-demo" : "")) : null;
   const open = () => new Promise((ok, no) => {
@@ -67,7 +90,7 @@
   function draw() {
     document.querySelectorAll("main").forEach((m) => { m.hidden = m.id !== tab; });
     document.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
-    $("#shop").textContent = cfg.shop || "Shop Counter";
+    $("#shop").textContent = (demo ? cfg.shop.replace(" (sample)", "") : cfg.shop) || "Shop Counter"; // the Sample tag says it on screen; printed sheets keep the word
     $("#lowCount").textContent = items.filter(Core.isLow).length || "";
     $("#todayCount").textContent = expiring().filter((x) => x.days <= 7).length || "";
     ({ today: drawToday, sell: drawSell, stock: drawStock, order: drawOrder, report: drawReport, setup: drawSetup })[tab]();
@@ -75,7 +98,7 @@
   $("nav").onclick = (e) => {
     const b = e.target.closest("[data-tab]"); if (!b) return;
     tab = b.dataset.tab; draw();
-    if (tab === "sell") $("#find").focus();
+    scrollTo(0, 0); if (tab === "sell") ready();
   };
 
   /* ---------- dialogs ---------- */
@@ -103,12 +126,12 @@
   function drawSell() {
     const cats = [...new Set(items.map((i) => i.cat).filter(Boolean))].sort();
     if (!cats.includes(cat)) cat = "";
-    $("#cats").innerHTML = ["", ...cats].map((c) => `<button data-c="${esc(c)}" class="${c === cat ? "on" : ""}">${esc(c || "All")}</button>`).join("") + `<button data-other>Other item</button>`;
+    $("#cats").innerHTML = ["", ...cats].map((c) => `<button data-c="${esc(c)}" class="${c === cat ? "on" : ""}">${c ? `<span class="ic k${look(c).k}">${look(c).icon}</span>` : ""}${esc(c || "All")}</button>`).join("") + `<button data-other>Other item</button>`;
     const q = $("#find").value.trim();
     $("#tiles").innerHTML = items.filter((i) => (!cat || i.cat === cat) && match(i, q)).slice(0, 120).map((i) => {
       const left = i.qty - inCart(i.id);
-      return `<button data-id="${esc(i.id)}">${esc(i.name)}<small>${esc(i.size)}${i.adult ? " · 21+" : ""}</small>
-        <span>${i.price === null ? "No price" : usd(i.price)}<small class="${left <= (i.par ?? 0) ? "low" : ""}">${left} left</small></span></button>`;
+      return `<button data-id="${esc(i.id)}" class="k${look(i.cat).k}"><span class="top">${badge(i)}<span class="nm">${esc(i.name)}<small>${esc(i.size)}${i.adult ? " · 21+" : ""}</small></span></span>
+        <span class="foot">${i.price === null ? "No price" : usd(i.price)}<small class="${left <= (i.par ?? 0) ? "low" : ""}">${left} left</small></span></button>`;
     }).join("") || (items.length ? "<p>No item matches.</p>" : "<p>No stock yet. Bring in a count from Setup, or add items in Stock.</p>");
     $("#lines").innerHTML = cart.map((l, n) => `<div class="line"><b>${esc(l.name)}</b><b>${usd(l.price * l.qty)}</b>
       <span class="sub">${esc(l.size)} ${usd(l.price)} each${l.adult ? " · 21+" : ""}</span>
@@ -118,6 +141,11 @@
     $("#totals").innerHTML = `<div><span>Subtotal</span><span>${usd(t.sub)}</span></div>
       <div><span>Tax${cfg.tax === null ? " (usual rate not set)" : ""}</span><span>${usd(t.tax)}</span></div>
       <div class="sum"><span>Total</span><span>${usd(t.total)}</span></div>`;
+    const n = cart.reduce((a, l) => a + l.qty, 0), box = $("#ticket");
+    if (!n) ticketOpen = false;
+    box.classList.toggle("empty", !n); box.classList.toggle("open", ticketOpen);
+    $("#ticketBar").setAttribute("aria-expanded", ticketOpen);
+    $("#ticketBar").innerHTML = `<span>${n} ${n === 1 ? "item" : "items"}<small>${ticketOpen ? "Hide" : "Show"} list</small></span><b>${usd(t.total)}</b>`;
     ["#payCash", "#payCard", "#clearSale"].forEach((b) => { $(b).disabled = !cart.length; });
   }
   function add(i) {
@@ -127,7 +155,10 @@
     else cart.push({ itemId: i.id, name: i.name, size: i.size, cat: i.cat, price: i.price, cost: i.cost, rate: i.rate, adult: !!i.adult, qty: 1 });
     if (i.qty - inCart(i.id) < 0) toast("More sold than counted. Check the shelf later.");
     drawSell();
+    const tile = [...$("#tiles").children].find((x) => x.dataset && x.dataset.id === i.id);
+    if (tile && tile.animate && !matchMedia("(prefers-reduced-motion:reduce)").matches) tile.animate([{ transform: "scale(.95)", boxShadow: "0 0 0 3px #14694b" }, { transform: "none", boxShadow: "0 0 0 3px #14694b00" }], { duration: 380, easing: "ease-out" });
   }
+  $("#ticketBar").onclick = () => { ticketOpen = !ticketOpen; drawSell(); };
   $("#tiles").onclick = (e) => { const b = e.target.closest("[data-id]"); if (b) { $("#find").value = ""; add(items.find((i) => i.id === b.dataset.id)); } };
   document.addEventListener("keydown", (e) => { // a scan works wherever the last tap was
     if (tab !== "sell" || dlg.open || e.key.length !== 1 || e.key === " " || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
@@ -180,7 +211,7 @@
       const sale = { id: uid(), at: Date.now(), lines: cart.map((l) => ({ ...l, rate: l.rate ?? cfg.tax ?? 0 })), ...t, pay, tender, change: tender - t.total, idChecked: adult, voided: null };
       await write((s) => { s.sales.put(sale); sale.lines.forEach((l) => l.itemId && changeQty(s, l.itemId, -l.qty)); });
       cart = []; $("#find").value = ""; await load();
-      toast(sale.change ? `Saved. Change ${usd(sale.change)}` : "Sale saved");
+      done("Sale done", sale.change ? `Change ${usd(sale.change)}` : `${usd(sale.total)} ${pay}`, sale.change ? 3500 : 1600);
     });
     if (cash) {
       f.tender.oninput = () => { const c = Core.cents(f.tender.value); $("#change").textContent = c === null || c < t.total ? "Not enough" : usd(c - t.total); };
@@ -195,9 +226,9 @@
     const q = $("#stockFind").value.trim(), v = $("#stockView").value, low = (i) => i.par !== null && i.qty <= i.par;
     const list = items.filter((i) => match(i, q) && (v === "all" || (v === "low" && low(i)) || (v === "nopar" && i.par === null) || (v === "noprice" && i.price === null)));
     $("#stockTable").innerHTML = `<thead><tr><th>Item</th><th>Supplier</th><th class="n">Price</th><th class="n">Cost</th><th class="n">Reorder at</th><th class="n">In stock</th><th></th></tr></thead><tbody>`
-      + (list.map((i) => `<tr><td><b>${esc(i.name)}</b><br><span class="sub">${esc([i.size, i.cat].filter(Boolean).join(" · "))}</span></td>
-        <td>${esc(i.supplier || "–")}</td><td class="n">${usd(i.price)}</td><td class="n">${usd(i.cost)}</td><td class="n">${i.par ?? "–"}</td>
-        <td class="n ${low(i) ? "low" : ""}">${i.qty}</td><td><div class="row" style="margin:0;flex-wrap:nowrap"><button data-edit="${esc(i.id)}" aria-label="Edit ${esc(i.name)}">Edit</button><button data-out="${esc(i.id)}" aria-label="Take out ${esc(i.name)}">Take out</button></div></td></tr>`).join("") || `<tr><td colspan="7">Nothing to show.</td></tr>`) + "</tbody>";
+      + (list.map((i) => `<tr><td class="t">${badge(i)}<span><b>${esc(i.name)}</b><br><span class="sub">${esc([i.size, i.cat].filter(Boolean).join(" · "))}</span></span></td>
+        <td class="wide" data-l="Supplier">${esc(i.supplier || "–")}</td><td class="n" data-l="Price">${usd(i.price)}</td><td class="n" data-l="Cost">${usd(i.cost)}</td><td class="n" data-l="Reorder at">${i.par ?? "–"}</td>
+        <td class="n ${low(i) ? "low" : ""}" data-l="In stock">${i.qty}</td><td class="act"><div class="row" style="margin:0;flex-wrap:nowrap"><button data-edit="${esc(i.id)}" aria-label="Edit ${esc(i.name)}">Edit</button><button data-out="${esc(i.id)}" aria-label="Take out ${esc(i.name)}">Take out</button></div></td></tr>`).join("") || `<tr><td colspan="7">Nothing to show.</td></tr>`) + "</tbody>";
   }
   $("#stockFind").oninput = $("#stockView").onchange = () => drawStock();
   $("#addItem").onclick = () => editItem();
@@ -266,19 +297,19 @@
     if (!p.ready) return `<section><h2>Reorder levels from your sales</h2><p>After 14 days of sales, this suggests a level for every item. ${p.days ? `So far: ${p.days}.` : ""}</p></section>`;
     return `<section><h2>Reorder levels from your sales</h2><p>Enough to last until the delivery comes, plus 3 days spare. Based on the last ${p.days} days. If an item ran out in that time, set it a little higher.</p>
       <div class="grid" style="margin-bottom:12px">${sup.map((s) => `<label>${esc(s || "No supplier set")}, days to arrive<input data-lead="${esc(s)}" type="number" min="0" max="90" value="${cfg.lead[s] ?? 7}"></label>`).join("")}</div>
-      ${list.length ? `<div class="scroll"><table><thead><tr><th>Item</th><th class="n">Level now</th><th class="n">Suggested</th><th></th></tr></thead><tbody>${list.map(({ i, to }) => `<tr><td>${esc(i.name)} <span class="sub">${esc(i.size)}</span></td><td class="n">${i.par ?? "–"}</td><td class="n">${to}</td><td class="n"><button data-level="${esc(i.id)}" aria-label="Use ${to} for ${esc(i.name)}">Use</button></td></tr>`).join("")}</tbody></table></div><div class="row" style="margin:12px 0 0"><button data-level="all">Use all ${list.length}</button></div>` : "<p><b>Every level already matches.</b></p>"}</section>`;
+      ${list.length ? `<div class="scroll"><table class="cards in"><thead><tr><th>Item</th><th class="n">Level now</th><th class="n">Suggested</th><th></th></tr></thead><tbody>${list.map(({ i, to }) => `<tr>${nameCell(i)}<td class="n" data-l="Level now">${i.par ?? "–"}</td><td class="n" data-l="Suggested">${to}</td><td class="n end"><button data-level="${esc(i.id)}" aria-label="Use ${to} for ${esc(i.name)}">Use</button></td></tr>`).join("")}</tbody></table></div><div class="row" style="margin:12px 0 0"><button data-level="all">Use all ${list.length}</button></div>` : "<p><b>Every level already matches.</b></p>"}</section>`;
   }
   function drawOrder() {
     const low = bySupplier(items.filter(Core.isLow)), coming = items.filter((i) => i.onOrder > 0), nopar = items.filter((i) => i.par === null).length;
     $("#orderBody").innerHTML = (low.map(([name, list], n) => {
       const sum = list.reduce((a, i) => a + (i.cost || 0) * Core.suggest(i), 0), known = list.every((i) => i.cost !== null);
-      return `<section><h2>${esc(name)}</h2><div class="scroll"><table><thead><tr><th>Item</th><th class="n">In stock</th><th class="n">Lasts about</th><th class="n">Reorder at</th><th class="n">Order</th></tr></thead><tbody>
-        ${list.map((i) => `<tr><td>${esc(i.name)} <span class="sub">${esc(i.size)}</span></td><td class="n low">${i.qty}</td><td class="n">${lasts(i)}</td><td class="n">${i.par}</td>
-          <td class="n"><input data-oq="${esc(i.id)}" data-g="${n}" type="number" min="0" step="1" value="${esc(drafts["o" + i.id] ?? Core.suggest(i))}" aria-label="Order quantity for ${esc(i.name)}"></td></tr>`).join("")}
+      return `<section><h2>${esc(name)}</h2><div class="scroll"><table class="cards in"><thead><tr><th>Item</th><th class="n">In stock</th><th class="n">Lasts about</th><th class="n">Reorder at</th><th class="n">Order</th></tr></thead><tbody>
+        ${list.map((i) => `<tr>${nameCell(i)}<td class="n low" data-l="In stock">${i.qty}</td><td class="n" data-l="Lasts about">${lasts(i)}</td><td class="n" data-l="Reorder at">${i.par}</td>
+          <td class="n end" data-l="Order"><input data-oq="${esc(i.id)}" data-g="${n}" type="number" min="0" step="1" value="${esc(drafts["o" + i.id] ?? Core.suggest(i))}" aria-label="Order quantity for ${esc(i.name)}"></td></tr>`).join("")}
         </tbody></table></div><p class="fine">Suggested order: about ${usd(sum)}${known ? "" : ", not counting items with no cost"}.</p>
         <div class="row" style="margin:12px 0 0"><button class="go" data-ordered="${n}">Mark as ordered</button><button data-copy="${n}">Copy list</button></div></section>`;
     }).join("") || "<section><h2>Nothing to order</h2><p>Every item with a reorder level is above it.</p></section>")
-      + (coming.length ? `<section><h2>On the way</h2><div class="scroll"><table><tbody>${coming.map((i) => `<tr><td>${esc(i.name)} <span class="sub">${esc(i.size)}</span></td><td>${esc(i.supplier)}</td><td class="n">${i.onOrder}</td><td class="n"><button data-got="${esc(i.id)}" aria-label="Receive ${esc(i.name)}">Receive</button></td></tr>`).join("")}</tbody></table></div></section>` : "")
+      + (coming.length ? `<section><h2>On the way</h2><div class="scroll"><table class="cards in"><tbody>${coming.map((i) => `<tr>${nameCell(i)}<td data-l="Supplier">${esc(i.supplier || "–")}</td><td class="n" data-l="Ordered">${i.onOrder}</td><td class="n end"><button data-got="${esc(i.id)}" aria-label="Receive ${esc(i.name)}">Receive</button></td></tr>`).join("")}</tbody></table></div></section>` : "")
       + (nopar ? `<p class="warn">${nopar} items have no reorder level, so they never show up here. Set one in Stock.</p>` : "") + drawLevels();
   }
   $("#orderBody").onchange = guard(async (e) => {
@@ -327,12 +358,12 @@
   function drawToday() {
     const ex = expiring(), list = countList(), hand = moves.filter((m) => m.type === "cash" && !m.closeId && (closes[0] || m.at >= firstFrom()));
     const left = (d) => d < 0 ? `<span class="bad">Out of date</span>` : d === 0 ? `<span class="bad">Today</span>` : `<span class="${d <= 7 ? "low" : ""}">${d} ${d === 1 ? "day" : "days"}</span>`;
-    $("#todayBody").innerHTML = `<section><h2>Sell or pull soon</h2>${ex.length ? `<div class="scroll"><table><thead><tr><th>Item</th><th class="n">In stock</th><th>Date</th><th></th></tr></thead><tbody>${ex.map(({ i, days }) => `<tr><td>${esc(i.name)} <span class="sub">${esc(i.size)}</span></td><td class="n">${i.qty}</td><td>${left(days)}</td><td class="n"><div class="row" style="margin:0;justify-content:flex-end"><button data-edit="${esc(i.id)}">Change price or date</button><button data-out="${esc(i.id)}">Take out</button></div></td></tr>`).join("")}</tbody></table></div>` : "<p>Nothing dated in the next 30 days. Add dates in Stock, or when you receive a delivery.</p>"}</section>
-      <section><h2>Count these today</h2>${list.length ? `<p>Count without looking up the number. 21+ items come round every week, best sellers every month.</p><form id="countForm"><div class="scroll"><table><tbody>${list.map((i) => `<tr><td>${esc(i.name)} <span class="sub">${esc(i.size)}</span></td><td class="n"><input name="${esc(i.id)}" inputmode="numeric" value="${esc(drafts["c" + i.id] ?? "")}" aria-label="Counted: ${esc(i.name)}"></td></tr>`).join("")}</tbody></table></div><div class="row" style="margin:12px 0 0"><button class="go">Save counts</button></div></form>` : "<p>All caught up.</p>"}</section>
+    $("#todayBody").innerHTML = `<section><h2>Sell or pull soon</h2>${ex.length ? `<div class="scroll"><table class="cards in"><thead><tr><th>Item</th><th class="n">In stock</th><th>Date</th><th></th></tr></thead><tbody>${ex.map(({ i, days }) => `<tr>${nameCell(i)}<td class="n" data-l="In stock">${i.qty}</td><td data-l="Date">${left(days)}</td><td class="n act"><div class="row" style="margin:0;justify-content:flex-end"><button data-edit="${esc(i.id)}">Change price or date</button><button data-out="${esc(i.id)}">Take out</button></div></td></tr>`).join("")}</tbody></table></div>` : "<p>Nothing dated in the next 30 days. Add dates in Stock, or when you receive a delivery.</p>"}</section>
+      <section><h2>Count these today</h2>${list.length ? `<p>Count without looking up the number. 21+ items come round every week, best sellers every month.</p><form id="countForm"><div class="scroll"><table class="counts"><tbody>${list.map((i) => `<tr>${nameCell(i)}<td class="n"><input name="${esc(i.id)}" inputmode="numeric" value="${esc(drafts["c" + i.id] ?? "")}" aria-label="Counted: ${esc(i.name)}"></td></tr>`).join("")}</tbody></table></div><div class="row" style="margin:12px 0 0"><button class="go">Save counts</button></div></form>` : "<p>All caught up.</p>"}</section>
       <section><h2>Close the drawer</h2><p>Covers everything since ${closes[0] ? when(closes[0].at) : when(firstFrom())}.</p>
         ${hand.length ? `<table style="margin-bottom:12px"><tbody>${hand.map((m) => `<tr><td>${m.delta > 0 ? "Put in" : "Taken out"}: ${esc(m.note)}</td><td class="n">${usd(Math.abs(m.delta))}</td></tr>`).join("")}</tbody></table>` : ""}
         <div class="row"><button class="go" data-close-day>Count the cash</button><button data-cash="-1">Take cash out</button><button data-cash="1">Put cash in</button></div>
-        ${closes.length ? `<div class="scroll"><table><thead><tr><th>Closed</th><th class="n">Expected</th><th class="n">Counted</th><th>Result</th><th></th></tr></thead><tbody>${closes.slice(0, 14).map((c) => `<tr><td>${when(c.at)}</td><td class="n">${usd(c.expected)}</td><td class="n">${usd(c.counted)}</td><td class="${Math.abs(c.counted - c.expected) > 500 ? "bad" : ""}">${overShort(c.counted - c.expected)}</td><td class="n"><button data-sheet="${esc(c.id)}">Print</button></td></tr>`).join("")}</tbody></table></div>` : ""}</section>`;
+        ${closes.length ? `<div class="scroll"><table class="cards in"><thead><tr><th>Closed</th><th class="n">Expected</th><th class="n">Counted</th><th>Result</th><th></th></tr></thead><tbody>${closes.slice(0, 14).map((c) => `<tr><td class="t">${when(c.at)}</td><td class="n" data-l="Expected">${usd(c.expected)}</td><td class="n" data-l="Counted">${usd(c.counted)}</td><td data-l="Result" class="${Math.abs(c.counted - c.expected) > 500 ? "bad" : ""}">${overShort(c.counted - c.expected)}</td><td class="n end"><button data-sheet="${esc(c.id)}">Print</button></td></tr>`).join("")}</tbody></table></div>` : ""}</section>`;
   }
   $("#todayBody").oninput = (e) => { if (e.target.name) drafts["c" + e.target.name] = e.target.value; };
   $("#todayBody").addEventListener("submit", guard(async (e) => {
@@ -389,16 +420,55 @@
     const days = +$("#range").value, from = since(days), r = Core.report(sales, items, from), shown = sales.filter((s) => s.at >= from);
     const fact = (a, b) => `<div><dt>${a}</dt><dd>${b}</dd></div>`, lost = losses(from), thin = Core.thin(items, cfg.target), month = Core.report(sales, items, since(30));
     const monthKnown = sales.length && sales[sales.length - 1].at <= since(30) + 864e5, nocost = items.filter((i) => i.cost === null).length;
-    $("#reportBody").innerHTML = `<section><dl class="facts">${fact("Sales before tax", usd(r.sub))}${fact("Tax collected", usd(r.tax))}${fact("Cash taken", usd(r.cash))}${fact("Card taken", usd(r.card))}${fact("Number of sales", r.count)}${fact("Profit before bills", r.costed ? usd(r.profit) : "–")}</dl>
-      <p class="fine">${r.sub ? `Profit covers the ${Math.round(r.costed / r.sub * 100)}% of sales where the item's cost is known.` : "No sales in this period."}${versus(days, r)}</p></section>
+    $("#reportBody").innerHTML = `<section><div class="hero"><span>Sales before tax</span><b>${usd(r.sub)}</b><p>${versus(days, r) || (r.sub ? "" : "No sales in this period.")}</p></div>${chart(days)}<dl class="facts">${fact("Tax collected", usd(r.tax))}${fact("Cash taken", usd(r.cash))}${fact("Card taken", usd(r.card))}${fact("Number of sales", r.count)}${fact("Profit before bills", r.costed ? usd(r.profit) : "–")}</dl>
+      ${r.sub ? `<p class="fine">Profit covers the ${Math.round(r.costed / r.sub * 100)}% of sales where the item's cost is known.</p>` : ""}</section>
     <div class="two"><section><h2>Money on the shelf</h2>${rows([["All stock, at what the shop paid", usd(Core.shelf(items))], ["Stock with no sale in 30 days", monthKnown ? usd(Core.shelf(month.idle)) : "After 30 days of sales"]])}<p class="fine">${nocost ? `${nocost} items have no cost, so they aren't in here. ` : ""}Slow stock is cash you could put into what sells.</p></section>
     <section><h2>Lost stock</h2>${lost.length ? rows(lost.map(([k, n, v]) => [`${k} <span class="sub">${n} units</span>`, usd(v)])) : "<p>Nothing recorded in this period.</p>"}</section></div>
-    <section><h2>Prices to look at</h2>${thin.length ? `<p>These keep less than ${cfg.target}% of the price, the goal set in Setup. Some shops price milk or cola low on purpose.</p><div class="scroll"><table><thead><tr><th>Item</th><th class="n">Price</th><th class="n">Cost</th><th class="n">You keep</th><th class="n">Price for ${cfg.target}%</th><th></th></tr></thead><tbody>${thin.slice(0, 12).map((i) => `<tr><td>${esc(i.name)} <span class="sub">${esc(i.size)}</span></td><td class="n">${usd(i.price)}</td><td class="n">${usd(i.cost)}</td><td class="n ${i.cost >= i.price ? "bad" : ""}">${i.cost > i.price ? "Loses " + usd(i.cost - i.price) : Math.round(Core.margin(i)) + "%"}</td><td class="n">${usd(Core.priceFor(i.cost, cfg.target))}</td><td class="n"><button data-edit="${esc(i.id)}">Edit</button></td></tr>`).join("")}</tbody></table></div>${thin.length > 12 ? `<p class="fine">And ${thin.length - 12} more.</p>` : ""}` : `<p>Every item with a cost keeps ${cfg.target}% or more.</p>`}</section>
+    <section><h2>Prices to look at</h2>${thin.length ? `<p>These keep less than ${cfg.target}% of the price, the goal set in Setup. Some shops price milk or cola low on purpose.</p><div class="scroll"><table class="cards in"><thead><tr><th>Item</th><th class="n">Price</th><th class="n">Cost</th><th class="n">You keep</th><th class="n">Price for ${cfg.target}%</th><th></th></tr></thead><tbody>${thin.slice(0, 12).map((i) => `<tr>${nameCell(i)}<td class="n" data-l="Price">${usd(i.price)}</td><td class="n" data-l="Cost">${usd(i.cost)}</td><td data-l="You keep" class="n ${i.cost >= i.price ? "bad" : ""}">${i.cost > i.price ? "Loses " + usd(i.cost - i.price) : Math.round(Core.margin(i)) + "%"}</td><td class="n" data-l="Price for ${cfg.target}%">${usd(Core.priceFor(i.cost, cfg.target))}</td><td class="n act"><button data-edit="${esc(i.id)}">Edit</button></td></tr>`).join("")}</tbody></table></div>${thin.length > 12 ? `<p class="fine">And ${thin.length - 12} more.</p>` : ""}` : `<p>Every item with a cost keeps ${cfg.target}% or more.</p>`}</section>
     <div class="two"><section><h2>Top sellers</h2><table><tbody>${r.top.map((t) => `<tr><td>${esc(t.name)} <span class="sub">${esc(t.size)}</span></td><td class="n">${t.qty}</td><td class="n">${usd(t.amt)}</td></tr>`).join("") || "<tr><td>No sales yet.</td></tr>"}</tbody></table></section>
     <section><h2>In stock, not sold</h2>${days < 30 ? `<p class="fine">Use 30 days for a fair look.</p>` : ""}<table><tbody>${!r.count ? "<tr><td>No sales in this period.</td></tr>" : r.idle.slice(0, 10).map((i) => `<tr><td>${esc(i.name)} <span class="sub">${esc(i.size)}</span></td><td class="n">${i.qty}</td><td class="n">${i.cost === null ? "–" : usd(i.cost * i.qty)}</td></tr>`).join("") || "<tr><td>Everything in stock sold at least once.</td></tr>"}</tbody></table></section></div>
-    <section><h2>Sales</h2><div class="scroll"><table><tbody>${shown.slice(0, showSales).map((s) => `<tr><td>${when(s.at)}</td><td>${esc(s.lines.map((l) => `${l.qty} ${l.name}`).join(", "))}</td><td>${esc(s.pay)}</td><td class="n">${usd(s.total)}</td><td class="n">${s.voided ? "Voided" : `<button data-void="${esc(s.id)}">Void</button>`}</td></tr>`).join("") || "<tr><td>No sales yet.</td></tr>"}</tbody></table></div>
+    <section><h2>Sales</h2><div class="scroll"><table class="cards in"><tbody>${shown.slice(0, showSales).map((s) => `<tr><td class="sub">${when(s.at)}</td><td class="t last">${esc(s.lines.map((l) => `${l.qty} ${l.name}`).join(", "))}</td><td>${esc(s.pay)}</td><td class="n"><b>${usd(s.total)}</b></td><td class="n end">${s.voided ? "Voided" : `<button data-void="${esc(s.id)}">Void</button>`}</td></tr>`).join("") || "<tr><td>No sales yet.</td></tr>"}</tbody></table></div>
       ${shown.length > showSales ? `<div class="row" style="margin:12px 0 0"><button data-more>Show more</button><span class="sub">${showSales} of ${shown.length}</span></div>` : ""}</section>`;
   }
+  /* ---------- sales chart: one bar a day, a week or a month ---------- */
+  let bars = [];
+  function buckets(days) {
+    if (!sales.length) return [];
+    const first = sales[sales.length - 1].at, n = Math.max(1, Math.min(days, Core.dayDiff(day(), day(first)) + 1)), starts = [];
+    if (days === 1) {
+      const now = new Date().getHours(), hrs = sales.filter((s) => s.at >= since(1)).map((s) => new Date(s.at).getHours());
+      for (let h = Math.min(8, now, ...hrs); h <= Math.max(now, ...hrs); h++) { const d = new Date(since(1)); d.setHours(h); starts.push(+d); }
+    } else if (days <= 30) for (let d = n; d >= 1; d--) starts.push(since(d));
+    else if (days <= 90) for (let w = Math.ceil(n / 7); w >= 1; w--) starts.push(since(Math.min(n, w * 7)));
+    else { starts.push(since(n)); const d = new Date(since(n)); for (d.setDate(1), d.setMonth(d.getMonth() + 1); +d <= Date.now(); d.setMonth(d.getMonth() + 1)) starts.push(+d); }
+    const f = (t, o) => new Date(t).toLocaleDateString([], o), md = { month: "short", day: "numeric" };
+    return starts.map((from, x) => {
+      const to = starts[x + 1] ?? Infinity, end = to === Infinity ? Date.now() : to - 1;
+      const name = days === 1 ? new Date(from).toLocaleTimeString([], { hour: "numeric" }) : days <= 30 ? f(from, { weekday: "short", ...md }) : `${f(from, md)} to ${f(end, md)}`;
+      const short = days === 1 ? name : days === 7 ? f(from, { weekday: "short" }) : days === 365 ? f(from, { month: "short" }) : f(from, md);
+      return { name, short, sum: sales.reduce((a, s) => a + (!s.voided && s.at >= from && s.at < to ? s.sub : 0), 0) };
+    });
+  }
+  function chart(days) {
+    bars = buckets(days); const top = Math.max(0, ...bars.map((b) => b.sum)); if (bars.length < 2 || !top) return "";
+    const best = bars.find((b) => b.sum === top), every = bars.length <= 7 ? 1 : Math.ceil(bars.length / 4), unit = { 1: "hour", 7: "day", 30: "day", 90: "week", 365: "month" }[days];
+    return `<figure class="chart"><figcaption data-best="Best ${unit}: ${best.name}, ${usd(top)}">Best ${unit}: ${best.name}, ${usd(top)}</figcaption>
+      <div class="bars" tabindex="0" role="img" aria-label="Sales by ${unit}. Best ${unit}: ${best.name}, ${usd(top)}. Use the arrow keys to read each one.">${bars.map((b, x) => `<span data-bar="${x}"><i style="height:${b.sum / top * 100}%"></i></span>`).join("")}</div>
+      <div class="ticks" aria-hidden="true">${bars.map((b, x) => `<span>${x % every ? "" : `<em>${b.short}</em>`}</span>`).join("")}</div>
+      <details><summary>Show as a list</summary><table><tbody>${bars.map((b) => `<tr><td>${b.name}</td><td class="n">${usd(b.sum)}</td></tr>`).join("")}</tbody></table></details></figure>`;
+  }
+  const point = (n) => { // n is a bar number, or null to go back to the best one
+    const c = document.querySelector(".chart figcaption"); if (!c) return;
+    document.querySelectorAll("[data-bar]").forEach((x) => x.classList.toggle("on", +x.dataset.bar === n));
+    c.textContent = n === null ? c.dataset.best : `${bars[n].name}: ${usd(bars[n].sum)}`;
+  };
+  for (const ev of ["pointerover", "pointerdown"]) $("#reportBody").addEventListener(ev, (e) => { const b = e.target.closest("[data-bar]"); if (b) point(+b.dataset.bar); });
+  $("#reportBody").addEventListener("pointerout", (e) => { if (e.pointerType === "mouse" && e.target.closest(".bars") && !(e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest(".bars"))) point(null); });
+  $("#reportBody").addEventListener("keydown", (e) => {
+    const b = e.target.closest(".bars"), step = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!b || !step) return;
+    e.preventDefault(); const on = b.querySelector(".on"), at = on ? +on.dataset.bar + step : step > 0 ? 0 : bars.length - 1;
+    point(Math.max(0, Math.min(bars.length - 1, at))); b.setAttribute("aria-label", document.querySelector(".chart figcaption").textContent);
+  });
   const losses = (from) => {
     const m = new Map();
     for (const x of moves) if (x.at >= from && (WHY[x.type] || (x.type === "count" && x.delta))) {
@@ -490,8 +560,8 @@
     const net = p.diffs.reduce((a, d) => a + d.diff, 0), val = p.diffs.reduce((a, d) => a + d.diff * (d.item.cost || 0), 0);
     $("#importPreview").innerHTML = `<h2 style="margin-top:16px">${esc(p.file)}</h2>
       <p>${p.fresh.length} new items, ${p.matched.length} already here, ${p.diffs.length} with a different count.</p>
-      ${p.diffs.length ? `<div class="scroll"><table><thead><tr><th>Item</th><th class="n">Should be</th><th class="n">Counted</th><th class="n">Difference</th></tr></thead><tbody>
-        ${[...p.diffs].sort((a, b) => a.diff - b.diff).map((d) => `<tr><td>${esc(d.item.name)} <span class="sub">${esc(d.item.size)}</span></td><td class="n">${d.expected}</td><td class="n">${d.counted}</td><td class="n ${d.diff < 0 ? "low" : ""}">${d.diff > 0 ? "+" : ""}${d.diff}</td></tr>`).join("")}
+      ${p.diffs.length ? `<div class="scroll"><table class="cards in"><thead><tr><th>Item</th><th class="n">Should be</th><th class="n">Counted</th><th class="n">Difference</th></tr></thead><tbody>
+        ${[...p.diffs].sort((a, b) => a.diff - b.diff).map((d) => `<tr>${nameCell(d.item)}<td class="n" data-l="Should be">${d.expected}</td><td class="n" data-l="Counted">${d.counted}</td><td data-l="Difference" class="n ${d.diff < 0 ? "low" : ""}">${d.diff > 0 ? "+" : ""}${d.diff}</td></tr>`).join("")}
         </tbody></table></div><p><b>Net ${net > 0 ? "+" : ""}${net} units, ${usd(val)} at cost.</b></p>` : ""}
       ${p.matched.length ? `<p>For items already here, the file only fills in blanks. ${p.matched.filter((m) => m.in.price !== null && m.old.price !== null && m.in.price !== m.old.price).length} have a different price in the file. Your prices stay.</p>` : ""}
       ${p.missing.length && p.matched.length ? `<p class="warn">${p.missing.length} items here are not in this file. Their counts stay as they are.</p>` : ""}
@@ -576,6 +646,6 @@ Cocktail umbrellas|144 pack|Home|City Wholesale|6.99|3.20|21|2|12|0`.split("\n")
     if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
     await load();
     if (demo && !items.length) await replace(sample());
-    $("#find").focus();
+    ready();
   })();
 })();
