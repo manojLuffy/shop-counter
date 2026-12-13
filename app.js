@@ -8,11 +8,15 @@
   const uid = () => crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
   const toast = (m) => { const t = $("#toast"); t.textContent = m; t.classList.add("on"); clearTimeout(t.h); t.h = setTimeout(() => t.classList.remove("on"), 2600); };
 
+  const fail = (m) => { const e = document.querySelector("#dlg[open] .err"); if (e) e.textContent = m; else toast(m); return false; }; // a message under a dialog can't be seen
+
   /* ---------- storage ---------- */
   const STORES = ["items", "sales", "moves", "closes", "meta"], LISTS = STORES.slice(0, 4);
   const CFG = { shop: "", tax: null, target: 25, lead: {} }; // target margin %, and delivery days by supplier
   let db, items = [], sales = [], moves = [], closes = [], cfg = { ...CFG };
-  let cart = [], cat = "", pending = null, tab = "sell";
+  let cart = [], cat = "", pending = null, tab = "sell", showSales = 50;
+  const drafts = {}; // typed counts and order amounts, kept while someone serves a customer
+  const tabs = "BroadcastChannel" in window ? new BroadcastChannel("shop-counter" + (demo ? "-demo" : "")) : null;
   const open = () => new Promise((ok, no) => {
     const r = indexedDB.open(demo ? "shop-counter-demo" : "shop-counter", 2);
     r.onupgradeneeded = () => {
@@ -27,25 +31,37 @@
   // One transaction per action, so a sale and its stock change save together or not at all.
   const write = (fn) => new Promise((ok, no) => {
     const t = db.transaction(STORES, "readwrite"), s = Object.fromEntries(STORES.map((n) => [n, t.objectStore(n)]));
-    t.oncomplete = () => ok();
+    t.oncomplete = () => { if (tabs) tabs.postMessage(1); ok(); };
     t.onabort = t.onerror = () => no(t.error || new Error("could not save"));
-    fn(s);
+    try { fn(s); } catch (e) { no(e); t.abort(); } // half a change must not stay
   });
   const read = (n, fn) => new Promise((ok, no) => { const r = fn(db.transaction(n).objectStore(n)); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
   const changeQty = (s, id, delta, more) => {
     const g = s.items.get(id);
     g.onsuccess = () => { const i = g.result; if (!i) return; i.qty += delta; if (more) more(i); s.items.put(i); };
   };
+  // A count says what is there now, so it must not depend on what this tab last saw.
+  const setQty = (s, id, n, type, more) => {
+    const g = s.items.get(id);
+    g.onsuccess = () => { const i = g.result; if (!i) return; const d = n - i.qty; i.qty = n; if (more) more(i); s.items.put(i); if (d || type === "count") move(s, id, type, d); };
+  };
   const move = (s, itemId, type, delta, more) => s.moves.put({ id: uid(), at: Date.now(), itemId, type, delta, cost: items.find((i) => i.id === itemId)?.cost ?? null, ...more });
   async function load() {
     [items, sales, moves, closes] = await Promise.all(LISTS.map((n) => read(n, (s) => s.getAll())));
     cfg = { ...CFG, ...(await read("meta", (s) => s.get("cfg"))) };
-    closes.sort((a, b) => b.at - a.at);
+    closes.sort((a, b) => (b.n || 0) - (a.n || 0) || b.at - a.at);
     items.sort((a, b) => a.name.localeCompare(b.name));
     sales.sort((a, b) => b.at - a.at);
     draw();
   }
-  const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { console.error(e); toast("That didn't work: " + e.message); } };
+  // One at a time: a double tap must not count or order twice.
+  const guard = (fn, lock = true) => { let busy = false; return async (e) => {
+    if (e && e.type === "submit") e.preventDefault();
+    if (busy && lock) return; busy = true;
+    try { await fn(e); } catch (x) { console.error(x); toast("That didn't work: " + x.message); }
+    busy = false;
+  }; };
+  if (tabs) tabs.onmessage = () => load().catch(() => {});
 
   /* ---------- tabs ---------- */
   function draw() {
@@ -66,15 +82,18 @@
   const dlg = $("#dlg"), cancel = `<button type="button" data-close>Cancel</button>`;
   function dialog(html, submit) {
     dlg.innerHTML = `<form>${html}</form>`;
-    const f = dlg.querySelector("form");
+    const f = dlg.querySelector("form"), err = document.createElement("p"), head = f.querySelector("h2");
+    err.className = "err"; err.setAttribute("role", "alert"); f.lastElementChild.before(err);
+    f.onkeydown = (e) => { if (e.key === "Enter" && e.target.tagName !== "BUTTON") e.preventDefault(); }; // a scanner ends with Enter: only a press on the button saves
     let busy = false;
     f.onsubmit = async (e) => {
       e.preventDefault(); if (busy) return; busy = true; // a double tap must not save twice
-      try { if (await submit(f) !== false) dlg.close(); } catch (x) { console.error(x); toast("Not saved: " + x.message); }
+      try { if (await submit(f) !== false) dlg.close(); } catch (x) { console.error(x); fail("Not saved: " + x.message); }
       busy = false;
     };
     f.querySelector("[data-close]").onclick = () => dlg.close();
     if (!dlg.open) dlg.showModal();
+    if (document.activeElement.tagName === "BUTTON") { head.tabIndex = -1; head.focus(); }
     return f;
   }
 
@@ -109,7 +128,11 @@
     if (i.qty - inCart(i.id) < 0) toast("More sold than counted. Check the shelf later.");
     drawSell();
   }
-  $("#tiles").onclick = (e) => { const b = e.target.closest("[data-id]"); if (b) add(items.find((i) => i.id === b.dataset.id)); };
+  $("#tiles").onclick = (e) => { const b = e.target.closest("[data-id]"); if (b) { $("#find").value = ""; add(items.find((i) => i.id === b.dataset.id)); } };
+  document.addEventListener("keydown", (e) => { // a scan works wherever the last tap was
+    if (tab !== "sell" || dlg.open || e.key.length !== 1 || e.key === " " || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+    $("#find").focus(); $("#find").select();
+  });
   $("#cats").onclick = (e) => {
     const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.other !== undefined) return otherItem();
@@ -138,12 +161,12 @@
     <label class="check"><input type="checkbox" name="adult">21+ item</label>
     <div class="row"><button class="go">Add to sale</button>${cancel}</div>`, (f) => {
     const price = Core.cents(f.price.value);
-    if (price === null) { toast("Enter a price like 4.99"); return false; }
+    if (price === null) return fail("Enter a price like 4.99");
     cart.push({ itemId: null, name: f.what.value.trim(), size: "", cat: "", price, cost: null, rate: null, adult: f.adult.checked, qty: 1 });
     drawSell();
   });
 
-  const born21 = () => { const d = new Date(); d.setFullYear(d.getFullYear() - 21); return d.toLocaleDateString([], { month: "long", day: "numeric", year: "numeric" }); };
+  const born21 = () => Core.born21(Date.now()).toLocaleDateString([], { month: "long", day: "numeric", year: "numeric" });
   function checkout(pay) {
     const t = Core.totals(cart, cfg.tax), adult = cart.some((l) => l.adult), cash = pay === "cash";
     const f = dialog(`<h2>${cash ? "Cash sale" : "Card sale"}</h2><p class="big">${usd(t.total)}</p>
@@ -152,7 +175,8 @@
       ${adult ? `<label class="check warn"><input type="checkbox" name="idok" required>ID checked, born on or before ${born21()}</label>` : ""}
       <div class="row"><button class="go">${cash ? "Save sale" : "Approved, save sale"}</button>${cancel}</div>`, async () => {
       const tender = cash ? Core.cents(f.tender.value) : t.total;
-      if (tender === null || tender < t.total) { toast("Cash received is less than the total"); return false; }
+      if (tender === null || tender < t.total) return fail("Cash received is less than the total");
+      if (tender > t.total + 100000) return fail("Check the cash amount. It's over $1,000 more than the total.");
       const sale = { id: uid(), at: Date.now(), lines: cart.map((l) => ({ ...l, rate: l.rate ?? cfg.tax ?? 0 })), ...t, pay, tender, change: tender - t.total, idChecked: adult, voided: null };
       await write((s) => { s.sales.put(sale); sale.lines.forEach((l) => l.itemId && changeQty(s, l.itemId, -l.qty)); });
       cart = []; $("#find").value = ""; await load();
@@ -185,7 +209,8 @@
       <label>Why?<select name="why">${Object.entries(WHY).map(([k, l]) => `<option value="${k}" ${k === "expired" && i.expiry && i.expiry <= day() ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>
       <div class="row"><button class="go">Take out</button>${cancel}</div>`, async (f) => {
       const n = Core.whole(f.n.value);
-      if (!(n > 0)) { toast("Enter how many"); return false; }
+      if (!(n > 0)) return fail("Enter how many");
+      if (n > i.qty) return fail(`Only ${i.qty} in stock. If the shelf has more, fix the count in Edit first.`);
       const why = f.why.value;
       await write((s) => { changeQty(s, id, -n, (o) => { if (o.qty <= 0) o.expiry = ""; }); move(s, id, why, -n); });
       await load(); toast("Taken out of stock");
@@ -196,7 +221,7 @@
     const i = items.find((x) => x.id === id) || { name: "", size: "", cat: "", supplier: "", sku: "", barcode: "", price: null, cost: null, qty: 0, par: null, reorder: null, rate: null, adult: false, onOrder: 0, expiry: "" };
     const t = (n, l, v, m = "text") => `<label>${l}<input name="${n}" value="${esc(v)}" inputmode="${m}"></label>`;
     dialog(`<h2>${id ? "Edit item" : "Add item"}</h2><div class="grid">
-      ${t("item", "Name", i.name)}${t("size", "Size", i.size)}${t("cat", "Category", i.cat)}${t("supplier", "Supplier", i.supplier)}
+      ${t("itemName", "Name", i.name)}${t("size", "Size", i.size)}${t("cat", "Category", i.cat)}${t("supplier", "Supplier", i.supplier)}
       ${t("price", "Price", plain(i.price), "decimal")}${t("cost", "What the shop pays", plain(i.cost), "decimal")}
       ${t("qty", "In stock", i.qty, "numeric")}${t("par", "Reorder at", i.par ?? "", "numeric")}${t("reorder", "Pack size to order", i.reorder ?? "", "numeric")}
       ${t("rate", "Own tax rate %", i.rate ?? "", "decimal")}${t("barcode", "Barcode", i.barcode, "numeric")}${t("sku", "SKU", i.sku)}
@@ -204,18 +229,18 @@
       <label class="check"><input type="checkbox" name="adult" ${i.adult ? "checked" : ""}>21+ item, ask for ID</label>
       <div class="row"><button class="go">Save item</button>${cancel}</div>`, async (f) => {
       const e = f.elements, g = (n) => e[n].value.trim();
-      if (!g("item")) { toast("Add a name"); return false; }
+      if (!g("itemName")) return fail("Add a name");
       for (const [n, parse, label] of [["price", Core.cents, "Price"], ["cost", Core.cents, "Cost"], ["qty", Core.whole, "In stock"], ["par", Core.whole, "Reorder at"], ["reorder", Core.whole, "Pack size"], ["rate", Core.num, "Tax rate"]]) {
         const v = parse(g(n));
-        if (g(n) && (v === null || (n !== "qty" && v < 0))) { toast(`${label} is not a valid number`); return false; }
+        if (g(n) && (v === null || (n !== "qty" && v < 0))) return fail(`${label} is not a valid number`);
       }
-      const next = { name: g("item"), size: g("size"), cat: g("cat"), supplier: g("supplier"), sku: g("sku"), barcode: g("barcode"),
+      const next = { name: g("itemName"), size: g("size"), cat: g("cat"), supplier: g("supplier"), sku: g("sku"), barcode: g("barcode"),
         price: Core.cents(g("price")), cost: Core.cents(g("cost")), par: Core.whole(g("par")), reorder: Core.whole(g("reorder")), rate: Core.num(g("rate")), adult: e.adult.checked, expiry: e.expiry.value };
-      const diff = (Core.whole(g("qty")) ?? 0) - i.qty, itemId = id || uid();
+      const qty = Core.whole(g("qty")) ?? 0, itemId = id || uid();
       await write((s) => {
-        if (id) changeQty(s, id, diff, (o) => Object.assign(o, next));
-        else s.items.put({ ...i, ...next, id: itemId, qty: diff });
-        if (diff) move(s, itemId, "adjust", diff);
+        if (!id) { s.items.put({ ...i, ...next, id: itemId, qty }); if (qty) move(s, itemId, "adjust", qty, { cost: next.cost }); }
+        else if (qty !== i.qty) setQty(s, id, qty, "adjust", (o) => Object.assign(o, next));
+        else changeQty(s, id, 0, (o) => Object.assign(o, next)); // the number wasn't touched, so leave it alone
       });
       await load(); toast("Item saved");
     });
@@ -249,7 +274,7 @@
       const sum = list.reduce((a, i) => a + (i.cost || 0) * Core.suggest(i), 0), known = list.every((i) => i.cost !== null);
       return `<section><h2>${esc(name)}</h2><div class="scroll"><table><thead><tr><th>Item</th><th class="n">In stock</th><th class="n">Lasts about</th><th class="n">Reorder at</th><th class="n">Order</th></tr></thead><tbody>
         ${list.map((i) => `<tr><td>${esc(i.name)} <span class="sub">${esc(i.size)}</span></td><td class="n low">${i.qty}</td><td class="n">${lasts(i)}</td><td class="n">${i.par}</td>
-          <td class="n"><input data-oq="${esc(i.id)}" data-g="${n}" type="number" min="0" step="1" value="${Core.suggest(i)}" aria-label="Order quantity for ${esc(i.name)}"></td></tr>`).join("")}
+          <td class="n"><input data-oq="${esc(i.id)}" data-g="${n}" type="number" min="0" step="1" value="${esc(drafts["o" + i.id] ?? Core.suggest(i))}" aria-label="Order quantity for ${esc(i.name)}"></td></tr>`).join("")}
         </tbody></table></div><p class="fine">Suggested order: about ${usd(sum)}${known ? "" : ", not counting items with no cost"}.</p>
         <div class="row" style="margin:12px 0 0"><button class="go" data-ordered="${n}">Mark as ordered</button><button data-copy="${n}">Copy list</button></div></section>`;
     }).join("") || "<section><h2>Nothing to order</h2><p>Every item with a reorder level is above it.</p></section>")
@@ -260,7 +285,8 @@
     const k = e.target.dataset.lead; if (k === undefined) return;
     const n = Core.whole(e.target.value); if (n === null || n < 0 || n > 90) return toast("Use 0 to 90 days");
     await write((s) => s.meta.put({ ...cfg, lead: { ...cfg.lead, [k]: n } }, "cfg")); await load();
-  });
+  }, false);
+  $("#orderBody").oninput = (e) => { if (e.target.dataset.oq) drafts["o" + e.target.dataset.oq] = e.target.value; };
   $("#orderBody").onclick = guard(async (e) => {
     const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.level) {
@@ -274,8 +300,8 @@
         <p class="fine">Ordered: ${i.onOrder}. Anything short comes off the order, and is suggested again if stock is low.</p>
         <div class="row"><button class="go">Add to stock</button>${cancel}</div>`, async (f) => {
         const n = Core.whole(f.n.value);
-        if (n === null || n < 0) { toast("Enter how many arrived"); return false; }
-        await write((s) => { changeQty(s, i.id, n, (o) => { const d = f.expiry.value; o.onOrder = 0; if (n && d && (!o.expiry || i.qty <= 0 || d < o.expiry)) o.expiry = d; }); if (n) move(s, i.id, "receive", n); });
+        if (n === null || n < 0) return fail("Enter how many arrived");
+        await write((s) => { changeQty(s, i.id, n, (o) => { const d = f.expiry.value; o.onOrder = 0; if (n && (o.qty - n <= 0 || (d && (!o.expiry || d < o.expiry)))) o.expiry = d; }); if (n) move(s, i.id, "receive", n); });
         await load(); toast("Stock updated");
       });
       return;
@@ -288,31 +314,35 @@
       return toast("List copied");
     }
     await write((s) => rows.forEach((r) => changeQty(s, r.i.id, 0, (o) => { o.onOrder = (o.onOrder || 0) + r.q; })));
-    await load(); toast("Moved to On the way");
+    rows.forEach((r) => delete drafts["o" + r.i.id]); await load(); toast("Moved to On the way");
   });
 
   /* ---------- today: dates, spot counts, closing the drawer ---------- */
   const expiring = () => items.filter((i) => i.expiry && i.qty > 0).map((i) => ({ i, days: Core.dayDiff(i.expiry, day()) })).filter((x) => x.days <= 30).sort((a, b) => a.days - b.days);
-  const lastClose = () => closes[0] ? closes[0].at : since(1) - 1;
+  // The first close has no earlier one to start from: take today, or since yesterday morning when it's past midnight.
+  const firstFrom = () => since(new Date().getHours() < 6 ? 2 : 1);
   const countList = () => Core.toCount(items, moves, Core.classes(items, Core.pace(sales, Date.now()).money), Date.now());
   const when = (t) => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const overShort = (d) => d === 0 ? "Exact" : d > 0 ? usd(d) + " over" : usd(-d) + " short";
   function drawToday() {
-    const ex = expiring(), list = countList(), hand = moves.filter((m) => m.type === "cash" && m.at > lastClose());
+    const ex = expiring(), list = countList(), hand = moves.filter((m) => m.type === "cash" && !m.closeId && (closes[0] || m.at >= firstFrom()));
     const left = (d) => d < 0 ? `<span class="bad">Out of date</span>` : d === 0 ? `<span class="bad">Today</span>` : `<span class="${d <= 7 ? "low" : ""}">${d} ${d === 1 ? "day" : "days"}</span>`;
     $("#todayBody").innerHTML = `<section><h2>Sell or pull soon</h2>${ex.length ? `<div class="scroll"><table><thead><tr><th>Item</th><th class="n">In stock</th><th>Date</th><th></th></tr></thead><tbody>${ex.map(({ i, days }) => `<tr><td>${esc(i.name)} <span class="sub">${esc(i.size)}</span></td><td class="n">${i.qty}</td><td>${left(days)}</td><td class="n"><div class="row" style="margin:0;justify-content:flex-end"><button data-edit="${esc(i.id)}">Change price or date</button><button data-out="${esc(i.id)}">Take out</button></div></td></tr>`).join("")}</tbody></table></div>` : "<p>Nothing dated in the next 30 days. Add dates in Stock, or when you receive a delivery.</p>"}</section>
-      <section><h2>Count these today</h2>${list.length ? `<p>Count without looking up the number. 21+ items come round every week, best sellers every month.</p><form id="countForm"><div class="scroll"><table><tbody>${list.map((i) => `<tr><td>${esc(i.name)} <span class="sub">${esc(i.size)}</span></td><td class="n"><input name="${esc(i.id)}" inputmode="numeric" aria-label="Counted: ${esc(i.name)}"></td></tr>`).join("")}</tbody></table></div><div class="row" style="margin:12px 0 0"><button class="go">Save counts</button></div></form>` : "<p>All caught up.</p>"}</section>
-      <section><h2>Close the drawer</h2><p>Covers everything since ${closes[0] ? when(closes[0].at) : "the start of today"}.</p>
+      <section><h2>Count these today</h2>${list.length ? `<p>Count without looking up the number. 21+ items come round every week, best sellers every month.</p><form id="countForm"><div class="scroll"><table><tbody>${list.map((i) => `<tr><td>${esc(i.name)} <span class="sub">${esc(i.size)}</span></td><td class="n"><input name="${esc(i.id)}" inputmode="numeric" value="${esc(drafts["c" + i.id] ?? "")}" aria-label="Counted: ${esc(i.name)}"></td></tr>`).join("")}</tbody></table></div><div class="row" style="margin:12px 0 0"><button class="go">Save counts</button></div></form>` : "<p>All caught up.</p>"}</section>
+      <section><h2>Close the drawer</h2><p>Covers everything since ${closes[0] ? when(closes[0].at) : when(firstFrom())}.</p>
         ${hand.length ? `<table style="margin-bottom:12px"><tbody>${hand.map((m) => `<tr><td>${m.delta > 0 ? "Put in" : "Taken out"}: ${esc(m.note)}</td><td class="n">${usd(Math.abs(m.delta))}</td></tr>`).join("")}</tbody></table>` : ""}
         <div class="row"><button class="go" data-close-day>Count the cash</button><button data-cash="-1">Take cash out</button><button data-cash="1">Put cash in</button></div>
         ${closes.length ? `<div class="scroll"><table><thead><tr><th>Closed</th><th class="n">Expected</th><th class="n">Counted</th><th>Result</th><th></th></tr></thead><tbody>${closes.slice(0, 14).map((c) => `<tr><td>${when(c.at)}</td><td class="n">${usd(c.expected)}</td><td class="n">${usd(c.counted)}</td><td class="${Math.abs(c.counted - c.expected) > 500 ? "bad" : ""}">${overShort(c.counted - c.expected)}</td><td class="n"><button data-sheet="${esc(c.id)}">Print</button></td></tr>`).join("")}</tbody></table></div>` : ""}</section>`;
   }
+  $("#todayBody").oninput = (e) => { if (e.target.name) drafts["c" + e.target.name] = e.target.value; };
   $("#todayBody").addEventListener("submit", guard(async (e) => {
-    e.preventDefault(); const got = [];
+    const got = [];
     for (const x of e.target.querySelectorAll("input")) { if (!x.value.trim()) continue; const n = Core.whole(x.value); if (n === null || n < 0) { x.focus(); return toast("Counts should be whole numbers"); } got.push([x.name, n]); }
     if (!got.length) return toast("Fill in at least one count");
+    await load(); // another tab may have sold some
     const off = got.map(([id, n]) => ({ i: items.find((i) => i.id === id), n })).map((x) => ({ ...x, d: x.n - x.i.qty }));
-    await write((s) => off.forEach((x) => { changeQty(s, x.i.id, x.d); move(s, x.i.id, "count", x.d); }));
+    await write((s) => off.forEach((x) => setQty(s, x.i.id, x.n, "count")));
+    got.forEach(([id]) => delete drafts["c" + id]);
     const bad = off.filter((x) => x.d), val = bad.reduce((a, x) => a + x.d * (x.i.cost || 0), 0); await load();
     if (!bad.length) return toast("All counts matched");
     dialog(`<h2>${bad.length} of ${off.length} didn't match</h2><table><thead><tr><th>Item</th><th class="n">Should be</th><th class="n">Counted</th><th class="n">Difference</th></tr></thead><tbody>${bad.map((x) => `<tr><td>${esc(x.i.name)}</td><td class="n">${x.i.qty}</td><td class="n">${x.n}</td><td class="n">${x.d > 0 ? "+" : ""}${x.d}</td></tr>`).join("")}</tbody></table><p>${usd(val)} at cost. Stock now uses your counts. A wrong delivery count or a sale rung up as another item can cause this too.</p><div class="row"><button class="go" type="button" data-close>OK</button></div>`, () => {});
@@ -321,17 +351,28 @@
     const b = e.target.closest("button"); if (!b) return; const d = b.dataset;
     if (d.edit) editItem(d.edit); else if (d.out) takeOut(d.out); else if (d.sheet) closeSheet(closes.find((c) => c.id === d.sheet));
     else if (d.cash) dialog(`<h2>${d.cash > 0 ? "Put cash in" : "Take cash out"}</h2><div class="grid"><label>Amount<input name="amt" inputmode="decimal" required></label><label>What for?<input name="note" required maxlength="80" placeholder="${d.cash > 0 ? "Change from the bank" : "Paid the ice delivery"}"></label></div><div class="row"><button class="go">Save</button>${cancel}</div>`, async (f) => {
-      const c = Core.cents(f.amt.value); if (!c) { toast("Enter an amount like 20.00"); return false; }
+      const c = Core.cents(f.amt.value); if (!c) return fail("Enter an amount like 20.00");
       await write((s) => move(s, null, "cash", c * +d.cash, { note: f.note.value.trim(), cost: null })); await load(); toast("Saved");
     });
     else if ("closeDay" in d) {
       const f = dialog(`<h2>Count the cash</h2><p>Count first. You'll see what it should be after you save.</p><div class="grid"><label>Cash in the drawer at the start<input name="open" inputmode="decimal" required value="${plain(closes[0] ? closes[0].left : null)}"></label><label>Cash in the drawer now<input name="now" inputmode="decimal" required></label><label>Leaving in the drawer for tomorrow<input name="left" inputmode="decimal" required value="${plain(closes[0] ? closes[0].left : null)}"></label></div><label style="margin-top:12px">Note<input name="note" maxlength="140"></label><div class="row"><button class="go">Save and compare</button>${cancel}</div>`, async () => {
         const [open, now, left] = ["open", "now", "left"].map((n) => Core.cents(f.elements[n].value));
-        if ([open, now, left].includes(null)) { toast("Enter amounts like 100.00"); return false; }
-        if (left > now) { toast("You can't leave more than you counted"); return false; }
-        const c = { id: uid(), at: Date.now(), from: lastClose(), ...Core.drawer(sales, moves, lastClose(), open), counted: now, left, note: f.note.value.trim() };
-        await write((s) => s.closes.put(c)); await load(); const diff = now - c.expected;
-        setTimeout(() => { const r = dialog(`<h2>${overShort(diff)}</h2><p>Expected ${usd(c.expected)}, counted ${usd(now)}. Take ${usd(now - left)} to the bank or safe.</p><p>Check that the card terminal's total says ${usd(c.card)}.</p><div class="row"><button class="go">Print the sheet</button><button type="button" data-close>Done</button></div>`, () => { setTimeout(() => closeSheet(c), 50); }); r.querySelector("button").focus(); }, 0);
+        if ([open, now, left].includes(null)) return fail("Enter amounts like 100.00");
+        if (left > now) return fail("You can't leave more than you counted");
+        let c; const id = uid(), at = Date.now(), note = f.note.value.trim();
+        await write((s) => { // read, add up and stamp in one go, so no sale can slip between two closes
+          const all = {}, go = (k) => (e) => {
+            all[k] = e.target.result; if (Object.keys(all).length < 3) return;
+            const last = all.closes.sort((x, y) => (y.n || 0) - (x.n || 0))[0], from = last ? -Infinity : firstFrom();
+            c = { id, at, n: (last ? last.n || 0 : 0) + 1, from: Math.min(last ? last.at : from, at), ...Core.drawer(all.sales, all.moves, open, from), counted: now, left, note };
+            s.closes.put(c);
+            for (const x of all.sales) if (!x.closeId || (x.voided && !x.voidClose)) s.sales.put({ ...x, closeId: x.closeId || id, voidClose: x.voidClose || (x.voided ? id : null) });
+            for (const m of all.moves) if (m.type === "cash" && !m.closeId) s.moves.put({ ...m, closeId: id });
+          };
+          for (const k of ["sales", "moves", "closes"]) s[k].getAll().onsuccess = go(k);
+        });
+        await load(); const diff = now - c.expected;
+        setTimeout(() => { const r = dialog(`<h2>${overShort(diff)}</h2><p>Expected ${usd(c.expected)}, counted ${usd(now)}. Take ${usd(now - left)} to the bank or safe.</p><p>Check that the card terminal's total says ${usd(c.card - c.cardBack)}${c.cardBack ? `, after ${usd(c.cardBack)} refunded on earlier sales` : ""}.</p><div class="row"><button class="go">Print the sheet</button><button type="button" data-close>Done</button></div>`, () => { setTimeout(() => closeSheet(c), 50); }); r.querySelector("button").focus(); }, 0);
       });
     }
   };
@@ -339,7 +380,7 @@
   const rows = (a) => `<table><tbody>${a.map(([k, v]) => `<tr><td>${k}</td><td class="n">${v}</td></tr>`).join("")}</tbody></table>`;
   const closeSheet = (c) => paper(`<h1>${esc(cfg.shop || "Shop")}: end of day</h1><p>${when(c.from)} to ${when(c.at)}</p>
     <h2>Cash drawer</h2>${rows([["Cash at the start", usd(c.opening)], ["Cash sales", usd(c.cash)], ["Cash given back on voided sales", usd(-c.back)], ["Put in", usd(c.paidIn)], ["Taken out", usd(-c.paidOut)], ["Expected", usd(c.expected)], ["Counted", usd(c.counted)], ["<b>Result</b>", `<b>${overShort(c.counted - c.expected)}</b>`], ["Left for the next day", usd(c.left)], ["To the bank or safe", usd(c.counted - c.left)]])}
-    <h2>Sales</h2>${rows([["Sales before tax", usd(c.sub)], ["Tax", usd(c.tax)], ["Card sales, compare with the card terminal", usd(c.card)], ["Number of sales", c.count], ["Voided sales", c.voids]])}
+    <h2>Sales</h2>${rows([["Sales before tax", usd(c.sub)], ["Tax", usd(c.tax)], ["Card sales", usd(c.card)], ["Card refunds on earlier sales", usd(-(c.cardBack || 0))], ["Card terminal should say", usd(c.card - (c.cardBack || 0))], ["Number of sales", c.count], ["Voided sales", c.voids]])}
     ${c.note ? `<h2>Note</h2><p>${esc(c.note)}</p>` : ""}<p style="margin-top:40px">Counted by ______________________</p>`);
 
   /* ---------- report ---------- */
@@ -347,21 +388,21 @@
   function drawReport() {
     const days = +$("#range").value, from = since(days), r = Core.report(sales, items, from), shown = sales.filter((s) => s.at >= from);
     const fact = (a, b) => `<div><dt>${a}</dt><dd>${b}</dd></div>`, lost = losses(from), thin = Core.thin(items, cfg.target), month = Core.report(sales, items, since(30));
-    const idle$ = Core.shelf(month.idle), nocost = items.filter((i) => i.cost === null).length;
+    const monthKnown = sales.length && sales[sales.length - 1].at <= since(30) + 864e5, nocost = items.filter((i) => i.cost === null).length;
     $("#reportBody").innerHTML = `<section><dl class="facts">${fact("Sales before tax", usd(r.sub))}${fact("Tax collected", usd(r.tax))}${fact("Cash taken", usd(r.cash))}${fact("Card taken", usd(r.card))}${fact("Number of sales", r.count)}${fact("Profit before bills", r.costed ? usd(r.profit) : "–")}</dl>
       <p class="fine">${r.sub ? `Profit covers the ${Math.round(r.costed / r.sub * 100)}% of sales where the item's cost is known.` : "No sales in this period."}${versus(days, r)}</p></section>
-    <div class="two"><section><h2>Money on the shelf</h2>${rows([["All stock, at what the shop paid", usd(Core.shelf(items))], ["Stock with no sale in 30 days", usd(idle$)]])}<p class="fine">${nocost ? `${nocost} items have no cost, so they aren't in here. ` : ""}Slow stock is cash you could put into what sells.</p></section>
+    <div class="two"><section><h2>Money on the shelf</h2>${rows([["All stock, at what the shop paid", usd(Core.shelf(items))], ["Stock with no sale in 30 days", monthKnown ? usd(Core.shelf(month.idle)) : "After 30 days of sales"]])}<p class="fine">${nocost ? `${nocost} items have no cost, so they aren't in here. ` : ""}Slow stock is cash you could put into what sells.</p></section>
     <section><h2>Lost stock</h2>${lost.length ? rows(lost.map(([k, n, v]) => [`${k} <span class="sub">${n} units</span>`, usd(v)])) : "<p>Nothing recorded in this period.</p>"}</section></div>
     <section><h2>Prices to look at</h2>${thin.length ? `<p>These keep less than ${cfg.target}% of the price, the goal set in Setup. Some shops price milk or cola low on purpose.</p><div class="scroll"><table><thead><tr><th>Item</th><th class="n">Price</th><th class="n">Cost</th><th class="n">You keep</th><th class="n">Price for ${cfg.target}%</th><th></th></tr></thead><tbody>${thin.slice(0, 12).map((i) => `<tr><td>${esc(i.name)} <span class="sub">${esc(i.size)}</span></td><td class="n">${usd(i.price)}</td><td class="n">${usd(i.cost)}</td><td class="n ${i.cost >= i.price ? "bad" : ""}">${i.cost > i.price ? "Loses " + usd(i.cost - i.price) : Math.round(Core.margin(i)) + "%"}</td><td class="n">${usd(Core.priceFor(i.cost, cfg.target))}</td><td class="n"><button data-edit="${esc(i.id)}">Edit</button></td></tr>`).join("")}</tbody></table></div>${thin.length > 12 ? `<p class="fine">And ${thin.length - 12} more.</p>` : ""}` : `<p>Every item with a cost keeps ${cfg.target}% or more.</p>`}</section>
     <div class="two"><section><h2>Top sellers</h2><table><tbody>${r.top.map((t) => `<tr><td>${esc(t.name)} <span class="sub">${esc(t.size)}</span></td><td class="n">${t.qty}</td><td class="n">${usd(t.amt)}</td></tr>`).join("") || "<tr><td>No sales yet.</td></tr>"}</tbody></table></section>
-    <section><h2>In stock, not sold</h2>${days < 30 ? `<p class="fine">Use 30 days for a fair look.</p>` : ""}<table><tbody>${r.idle.slice(0, 10).map((i) => `<tr><td>${esc(i.name)} <span class="sub">${esc(i.size)}</span></td><td class="n">${i.qty}</td><td class="n">${i.cost === null ? "–" : usd(i.cost * i.qty)}</td></tr>`).join("") || "<tr><td>Everything in stock sold at least once.</td></tr>"}</tbody></table></section></div>
-    <section><h2>Sales</h2><div class="scroll"><table><tbody>${shown.slice(0, 50).map((s) => `<tr><td>${when(s.at)}</td><td>${esc(s.lines.map((l) => `${l.qty} ${l.name}`).join(", "))}</td><td>${esc(s.pay)}</td><td class="n">${usd(s.total)}</td><td class="n">${s.voided ? "Voided" : `<button data-void="${esc(s.id)}">Void</button>`}</td></tr>`).join("") || "<tr><td>No sales yet.</td></tr>"}</tbody></table></div>
-      ${shown.length > 50 ? `<p class="fine">Showing the latest 50 of ${shown.length}. The CSV has them all.</p>` : ""}</section>`;
+    <section><h2>In stock, not sold</h2>${days < 30 ? `<p class="fine">Use 30 days for a fair look.</p>` : ""}<table><tbody>${!r.count ? "<tr><td>No sales in this period.</td></tr>" : r.idle.slice(0, 10).map((i) => `<tr><td>${esc(i.name)} <span class="sub">${esc(i.size)}</span></td><td class="n">${i.qty}</td><td class="n">${i.cost === null ? "–" : usd(i.cost * i.qty)}</td></tr>`).join("") || "<tr><td>Everything in stock sold at least once.</td></tr>"}</tbody></table></section></div>
+    <section><h2>Sales</h2><div class="scroll"><table><tbody>${shown.slice(0, showSales).map((s) => `<tr><td>${when(s.at)}</td><td>${esc(s.lines.map((l) => `${l.qty} ${l.name}`).join(", "))}</td><td>${esc(s.pay)}</td><td class="n">${usd(s.total)}</td><td class="n">${s.voided ? "Voided" : `<button data-void="${esc(s.id)}">Void</button>`}</td></tr>`).join("") || "<tr><td>No sales yet.</td></tr>"}</tbody></table></div>
+      ${shown.length > showSales ? `<div class="row" style="margin:12px 0 0"><button data-more>Show more</button><span class="sub">${showSales} of ${shown.length}</span></div>` : ""}</section>`;
   }
   const losses = (from) => {
     const m = new Map();
     for (const x of moves) if (x.at >= from && (WHY[x.type] || (x.type === "count" && x.delta))) {
-      const k = WHY[x.type] || "Found missing or extra in counts", v = m.get(k) || [k, 0, 0];
+      const k = WHY[x.type] || (x.delta < 0 ? "Missing in counts" : "Extra in counts"), v = m.get(k) || [k, 0, 0];
       v[1] += x.delta; v[2] += x.delta * (x.cost ?? items.find((i) => i.id === x.itemId)?.cost ?? 0); m.set(k, v);
     }
     return [...m.values()];
@@ -369,9 +410,9 @@
   function versus(days, r) { // only when the earlier period was fully recorded
     const from = since(days), back = since(days * 2), first = sales.length ? sales[sales.length - 1].at : Infinity;
     if (days === 1 || first > back + 864e5) return "";
-    const p = Core.report(sales, items, back, from); if (!p.sub) return "";
+    const p = Core.report(sales, items, back, back + Date.now() - from); if (!p.sub) return "";
     const d = Math.round((r.sub - p.sub) / p.sub * 100);
-    return ` Sales are ${d === 0 ? "level with" : Math.abs(d) + "% " + (d > 0 ? "up on" : "down on")} the ${days} days before.`;
+    return ` Sales are ${d === 0 ? "level with" : Math.abs(d) + "% " + (d > 0 ? "up on" : "down on")} the same point in the ${days} days before.`;
   }
   $("#printReport").onclick = () => {
     const days = +$("#range").value, r = Core.report(sales, items, since(days)), low = items.filter(Core.isLow), lost = losses(since(days));
@@ -381,8 +422,9 @@
       <h2>To order</h2>${low.length ? rows(low.slice(0, 15).map((i) => [`${esc(i.name)} ${esc(i.size)}, ${i.qty} left`, "Order " + Core.suggest(i)])) : "<p>Nothing.</p>"}
       ${lost.length ? `<h2>Lost stock</h2>${rows(lost.map(([k, n, v]) => [`${k}, ${n} units`, usd(v)]))}` : ""}`);
   };
-  $("#range").onchange = () => drawReport();
+  $("#range").onchange = () => { showSales = 50; drawReport(); };
   $("#reportBody").onclick = (e) => {
+    if (e.target.closest("[data-more]")) { showSales += 200; return drawReport(); }
     const ed = e.target.closest("[data-edit]"); if (ed) return editItem(ed.dataset.edit);
     const b = e.target.closest("[data-void]"); if (!b) return;
     const sale = sales.find((s) => s.id === b.dataset.void);
@@ -401,15 +443,15 @@
   };
 
   /* ---------- files ---------- */
-  const day = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+  const day = (t = Date.now()) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
   const slug = () => (cfg.shop || "shop").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "shop";
   const save = (name, text, type) => {
     const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   };
   $("#salesCsv").onclick = () => save(`${slug()}-sales-${day()}.csv`, Core.csv([
-    ["sale", "date", "item", "size", "qty", "price each", "line total before tax", "tax rate %", "paid by", "sale total with tax", "voided"],
-    ...sales.filter((s) => s.at >= since(+$("#range").value)).flatMap((s) => s.lines.map((l) => [s.id, new Date(s.at).toISOString(), l.name, l.size, l.qty, plain(l.price), plain(l.price * l.qty), l.rate, s.pay, plain(s.total), s.voided ? "yes" : ""]))
+    ["sale", "date", "item", "size", "qty", "price each", "line total before tax", "tax rate %", "paid by", "sale tax", "sale total with tax", "voided"],
+    ...sales.filter((s) => s.at >= since(+$("#range").value)).flatMap((s) => s.lines.map((l, n) => [s.id, day(s.at) + " " + new Date(s.at).toTimeString().slice(0, 5), l.name, l.size, l.qty, plain(l.price), plain(l.price * l.qty), l.rate, s.pay, n ? "" : plain(s.tax), n ? "" : plain(s.total), s.voided ? "yes" : ""]))
   ]), "text/csv");
   $("#stockCsv").onclick = () => save(`${slug()}-stock-${day()}.csv`, Core.csv([
     ["Item Name", "Variation Name", "SKU", "GTIN (barcode)", "Category", "Supplier", "Price", "Unit Cost", "Current Quantity", "Stock Alert Count", "Reorder Qty", "Age Restricted 21+", "Tax Rate %", "Soonest Date"],
@@ -422,10 +464,11 @@
     cart = []; pending = null; await load();
   };
   const numOrNull = (v) => v === null || v === undefined || Number.isFinite(v);
+  const text = (v) => typeof v === "string", textOrNone = (v) => v === null || v === undefined || text(v);
   const validBackup = (d) => d && d.kind === "shop-counter" && d.cfg && [d.items, d.sales, d.moves].every(Array.isArray) && numOrNull(d.cfg.tax)
-    && d.items.every((i) => i.id && Number.isFinite(i.qty) && [i.price, i.cost, i.par, i.reorder, i.rate, i.onOrder].every(numOrNull))
-    && d.sales.every((s) => s.id && Number.isFinite(s.at) && Array.isArray(s.lines) && [s.sub, s.tax, s.total].every(Number.isFinite) && s.lines.every((l) => Number.isFinite(l.qty) && Number.isFinite(l.price)))
-    && d.moves.every((m) => m.id && Number.isFinite(m.delta)) && (d.closes === undefined || (Array.isArray(d.closes) && d.closes.every((c) => c.id && ["at", "from", "opening", "cash", "card", "count", "sub", "tax", "voids", "back", "paidIn", "paidOut", "expected", "counted", "left"].every((k) => Number.isFinite(c[k])))))
+    && textOrNone(d.cfg.shop) && d.items.every((i) => i && text(i.id) && text(i.name) && [i.size, i.cat, i.supplier, i.sku, i.barcode, i.expiry].every(textOrNone) && Number.isFinite(i.qty) && [i.price, i.cost, i.par, i.reorder, i.rate, i.onOrder].every(numOrNull))
+    && d.sales.every((s) => s && text(s.id) && ["cash", "card"].includes(s.pay) && Number.isFinite(s.at) && Array.isArray(s.lines) && [s.sub, s.tax, s.total].every(Number.isFinite) && s.lines.every((l) => l && text(l.name) && Number.isFinite(l.qty) && Number.isFinite(l.price)))
+    && d.moves.every((m) => m && text(m.id) && Number.isFinite(m.at) && Number.isFinite(m.delta)) && (d.closes === undefined || (Array.isArray(d.closes) && d.closes.every((c) => c && text(c.id) && ["at", "from", "opening", "cash", "card", "count", "sub", "tax", "voids", "back", "paidIn", "paidOut", "expected", "counted", "left"].every((k) => Number.isFinite(c[k])))))
     && (d.cfg.target === undefined || Number.isFinite(d.cfg.target)) && Object.values(d.cfg.lead || {}).every(Number.isFinite);
   $("#restoreFile").onchange = guard(async (e) => {
     const file = e.target.files[0]; if (!file) return;
@@ -450,6 +493,7 @@
       ${p.diffs.length ? `<div class="scroll"><table><thead><tr><th>Item</th><th class="n">Should be</th><th class="n">Counted</th><th class="n">Difference</th></tr></thead><tbody>
         ${[...p.diffs].sort((a, b) => a.diff - b.diff).map((d) => `<tr><td>${esc(d.item.name)} <span class="sub">${esc(d.item.size)}</span></td><td class="n">${d.expected}</td><td class="n">${d.counted}</td><td class="n ${d.diff < 0 ? "low" : ""}">${d.diff > 0 ? "+" : ""}${d.diff}</td></tr>`).join("")}
         </tbody></table></div><p><b>Net ${net > 0 ? "+" : ""}${net} units, ${usd(val)} at cost.</b></p>` : ""}
+      ${p.matched.length ? `<p>For items already here, the file only fills in blanks. ${p.matched.filter((m) => m.in.price !== null && m.old.price !== null && m.in.price !== m.old.price).length} have a different price in the file. Your prices stay.</p>` : ""}
       ${p.missing.length && p.matched.length ? `<p class="warn">${p.missing.length} items here are not in this file. Their counts stay as they are.</p>` : ""}
       <div class="row">${p.diffs.length ? `<button class="go" data-imp="count">Use the new counts</button><button data-imp="keep">Keep my counts, bring in the rest</button>` : `<button class="go" data-imp="keep">Bring in</button>`}<button data-imp="no">Cancel</button></div>`;
   }
@@ -474,9 +518,8 @@
     await write((s) => {
       p.fresh.forEach((i) => s.items.put({ ...i, expiry: "", id: uid(), qty: i.qty ?? 0, adult: !!i.adult, onOrder: 0 }));
       p.matched.forEach((m) => {
-        const d = how === "count" && m.in.qty !== null ? m.in.qty - m.old.qty : 0;
-        changeQty(s, m.old.id, d, (o) => Object.assign(o, Core.merge(o, m.in)));
-        if (how === "count" && m.in.qty !== null) move(s, m.old.id, "count", d);
+        const fill = (o) => Object.assign(o, Core.merge(o, m.in));
+        if (how === "count" && m.in.qty !== null) setQty(s, m.old.id, m.in.qty, "count", fill); else changeQty(s, m.old.id, 0, fill);
       });
     });
     await load(); toast("Stock updated");
@@ -523,8 +566,9 @@ Cocktail umbrellas|144 pack|Home|City Wholesale|6.99|3.20|21|2|12|0`.split("\n")
   $("#demoReset").onclick = guard(async () => { await replace(sample()); toast("Sample reset"); });
 
   (async () => {
-    try { await open(); } catch {
-      document.body.innerHTML = "<main><h2>Storage is blocked</h2><p>Shop Counter needs browser storage. Turn off private browsing and reload.</p></main>"; return;
+    try { await open(); } catch (e) {
+      document.body.innerHTML = e && e.name === "VersionError" ? "<main><h2>Connect to the internet</h2><p>This is an older copy of Shop Counter. Go online and reload. Your stock and sales are safe.</p></main>"
+        : "<main><h2>Storage is blocked</h2><p>Shop Counter needs browser storage. Turn off private browsing and reload.</p></main>"; return;
     }
     if (!demo && navigator.storage && navigator.storage.persist) navigator.storage.persist();
     $("#demoBar").hidden = !demo;

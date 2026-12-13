@@ -8,7 +8,7 @@
 <title>Shop Counter</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <header>
@@ -60,7 +60,7 @@
 
 <main id="report" hidden>
   <div class="tools">
-    <select id="range" aria-label="Period"><option value="1">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select>
+    <select id="range" aria-label="Period"><option value="1">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last 365 days</option></select>
     <button id="printReport">Print</button>
     <button id="salesCsv">Download sales CSV</button>
   </div>
@@ -103,7 +103,7 @@
 <dialog id="dlg"></dialog>
 <div id="paper"></div>
 <div id="toast" role="status" aria-live="polite"></div>
-<script src="core.js?v=3"></script>
-<script src="app.js?v=3"></script>
+<script src="core.js?v=4"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>

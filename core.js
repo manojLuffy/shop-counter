@@ -72,7 +72,7 @@ const Core = (() => {
       if (d.kind === "shop-counter") throw new Error("That is a Shop Counter backup. Use Restore a backup instead.");
       if (d.public) throw new Error("That is the website copy, which has no real counts. Use the Shelf Count backup.");
       if (!Array.isArray(d.items)) throw new Error("No item list found in that file.");
-      return d.items.map(clean).filter((i) => i.name);
+      return safe(d.items.map(clean).filter((i) => i.name));
     }
     const [head, ...rows] = parseCsv(text);
     if (!head) throw new Error("That file is empty.");
@@ -89,15 +89,20 @@ const Core = (() => {
     }
     if (at.name === undefined) throw new Error("No item name column found.");
     const live = at.archived === undefined ? rows : rows.filter((r) => !/^(y|yes|true)$/i.test(t(r[at.archived])));
-    return live.map((r) => clean(Object.fromEntries(Object.entries(at).map(([f, p]) => [f, r[p]])))).filter((i) => i.name);
+    return safe(live.map((r) => clean(Object.fromEntries(Object.entries(at).map(([f, p]) => [f, r[p]])))).filter((i) => i.name));
   }
+  const safe = (list) => { // Excel shortens long barcodes to 4.9E+10, which makes different items look the same
+    if (list.some((i) => /^\d+(\.\d+)?e\+?\d+$/i.test(i.barcode))) throw new Error("A spreadsheet app shortened the barcodes in that file. Set that column to Text and save it again.");
+    return list;
+  };
 
   // Match by barcode, then SKU, then name + size. The same item twice in a file: counts add up.
   function compare(items, incoming) {
     const maps = [new Map(), new Map(), new Map()];
     const keys = (i) => [i.barcode && code(i.barcode), i.sku && i.sku.toLowerCase(), key(i)];
     const index = (i, v) => keys(i).forEach((k, n) => { if (k && !maps[n].has(k)) maps[n].set(k, v); });
-    const find = (i) => { const k = keys(i); for (let n = 0; n < 3; n++) if (k[n] && maps[n].has(k[n])) return maps[n].get(k[n]); };
+    const other = (e, i) => { const c = (e.old && e.old.barcode) || (e.in && e.in.barcode); return c && i.barcode && code(c) !== code(i.barcode); };
+    const find = (i) => { const k = keys(i); for (let n = 0; n < 3; n++) { const e = k[n] && maps[n].get(k[n]); if (e && !(n === 2 && other(e, i))) return e; } }; // same name, different barcode: two flavors, not one item
     items.forEach((i) => index(i, { old: i, in: null }));
     // one shared entry per old item, whichever key finds it
     const fresh = [], matched = [];
@@ -112,12 +117,12 @@ const Core = (() => {
     const hit = new Set(matched.map((e) => e.old.id));
     return { fresh: fresh.map((e) => e.in), matched, diffs, missing: items.filter((i) => !hit.has(i.id)) };
   }
-  // A blank in the file never erases something already filled in.
+  // A file only fills in blanks. It never changes a price, and never turns the ID check off.
+  const blank = (v) => v === null || v === undefined || v === "";
   function merge(old, inc) {
     const o = { ...old };
-    for (const f of ["size", "sku", "barcode", "cat", "supplier", "price", "cost", "par", "reorder", "adult", "rate"])
-      if (inc[f] !== null && inc[f] !== undefined && inc[f] !== "") o[f] = inc[f];
-    return o;
+    for (const f of ["size", "sku", "barcode", "cat", "supplier", "price", "cost", "par", "reorder", "rate"]) if (blank(o[f]) && !blank(inc[f])) o[f] = inc[f];
+    o.adult = !!(o.adult || inc.adult); return o;
   }
 
   function report(sales, items, from, to = Infinity) {
@@ -142,12 +147,16 @@ const Core = (() => {
   // Units a day over the last 28 days, or since the first sale if that is sooner. Under 14 days it is a guess, so say nothing.
   function pace(sales, now) {
     const live = sales.filter((s) => !s.voided), first = live.reduce((a, s) => Math.min(a, s.at), Infinity);
-    const days = Math.min(28, Math.floor((now - first) / DAY) + 1), from = now - days * DAY, units = new Map(), money = new Map();
+    const days = Math.min(28, Math.floor((now - first) / DAY) + 1), from = now - days * DAY, units = new Map(), money = new Map(), since = new Map();
+    for (const s of live) for (const l of s.lines) if (l.itemId) since.set(l.itemId, Math.min(since.get(l.itemId) ?? Infinity, s.at));
     if (!(days >= 14)) return { ready: false, days: Number.isFinite(days) ? days : 0, rate: () => null, money };
     for (const s of live) if (s.at > from && s.at <= now) for (const l of s.lines) if (l.itemId) {
       units.set(l.itemId, (units.get(l.itemId) || 0) + l.qty); money.set(l.itemId, (money.get(l.itemId) || 0) + l.qty * l.price);
     }
-    return { ready: true, days, rate: (id) => (units.get(id) || 0) / days, money };
+    return { ready: true, days, money, rate: (id) => { // a new item is judged on its own days, not on the weeks before it arrived
+      if (!units.has(id)) return 0;
+      const own = Math.floor((now - since.get(id)) / DAY) + 1; return own < 14 ? null : units.get(id) / Math.min(days, own);
+    } };
   }
   // Enough to last until the delivery comes, plus 3 days of sales spare (at least 1).
   const level = (rate, lead) => rate > 0 ? Math.ceil(rate * lead + Math.max(1, rate * 3)) : null;
@@ -175,16 +184,20 @@ const Core = (() => {
   const shelf = (items) => items.reduce((a, i) => a + Math.max(0, i.qty) * (i.cost || 0), 0);
 
   /* ---------- cash drawer ---------- */
-  // Counts everything since the last close. A sale from before it that was voided since is cash handed back.
-  function drawer(sales, moves, from, opening) {
-    const cash = sales.filter((s) => s.pay === "cash"), sum = (a, f) => a.reduce((n, x) => n + f(x), 0);
-    const live = sales.filter((s) => s.at > from && !s.voided), hand = moves.filter((m) => m.type === "cash" && m.at > from);
-    const r = { opening, cash: sum(live.filter((s) => s.pay === "cash"), (s) => s.total), card: sum(live.filter((s) => s.pay === "card"), (s) => s.total),
-      count: live.length, sub: sum(live, (s) => s.sub), tax: sum(live, (s) => s.tax), voids: sales.filter((s) => s.voided > from).length,
-      back: sum(cash.filter((s) => s.at <= from && s.voided > from), (s) => s.total),
+  // Each sale, void and cash note belongs to one close (closeId, voidClose), so a wrong clock can't drop one.
+  // `from` only matters for the very first close: anything older was never in a drawer we counted.
+  function drawer(sales, moves, opening, from = -Infinity) {
+    const sum = (a, f) => a.reduce((n, x) => n + f(x), 0), by = (a, p) => sum(a.filter((s) => s.pay === p), (s) => s.total);
+    const mine = sales.filter((s) => !s.closeId && s.at >= from), live = mine.filter((s) => !s.voided);
+    const undone = sales.filter((s) => s.voided && !s.voidClose && (s.closeId || s.at < from) && s.voided >= from);
+    const hand = moves.filter((m) => m.type === "cash" && !m.closeId && m.at >= from);
+    const r = { opening, cash: by(live, "cash"), card: by(live, "card"), count: live.length, sub: sum(live, (s) => s.sub), tax: sum(live, (s) => s.tax),
+      voids: mine.length - live.length + undone.length, back: by(undone, "cash"), cardBack: by(undone, "card"),
       paidIn: sum(hand.filter((m) => m.delta > 0), (m) => m.delta), paidOut: -sum(hand.filter((m) => m.delta < 0), (m) => m.delta) };
     return { ...r, expected: opening + r.cash - r.back + r.paidIn - r.paidOut };
   }
+  // The latest birthday that makes someone 21 today. On Feb 29 that is Feb 28.
+  function born21(now) { const d = new Date(now), day = d.getDate(); d.setFullYear(d.getFullYear() - 21); if (d.getDate() !== day) d.setDate(0); return d; }
   const dayDiff = (date, today) => Math.round((Date.parse(date + "T12:00Z") - Date.parse(today + "T12:00Z")) / DAY);
 
   // Quote every cell, and stop spreadsheet apps running text as a formula.
@@ -194,6 +207,6 @@ const Core = (() => {
     return `"${s.replace(/"/g, '""')}"`;
   }).join(",")).join("\r\n");
 
-  return { cents, num, whole, code, key, totals, isLow, suggest, parseCsv, readImport, compare, merge, report, csv, pace, level, classes, toCount, margin, priceFor, thin, shelf, drawer, dayDiff };
+  return { cents, num, whole, code, key, totals, isLow, suggest, parseCsv, readImport, compare, merge, report, csv, pace, level, classes, toCount, margin, priceFor, thin, shelf, drawer, born21, dayDiff };
 })();
 if (typeof module !== "undefined") module.exports = Core;
