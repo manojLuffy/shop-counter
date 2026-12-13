@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#17352b">
+<title>Shop Counter</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css?v=1">
+</head>
+<body>
+<header>
+  <b id="shop">Shop Counter</b>
+  <nav role="tablist">
+    <button role="tab" data-tab="sell">Sell</button>
+    <button role="tab" data-tab="stock">Stock</button>
+    <button role="tab" data-tab="order">Order <i id="lowCount"></i></button>
+    <button role="tab" data-tab="report">Report</button>
+    <button role="tab" data-tab="setup">Setup</button>
+  </nav>
+</header>
+<p id="demoBar" hidden>Sample shop. Made-up items and sales. <button id="demoReset">Reset sample</button></p>
+
+<main id="sell" hidden>
+  <section class="pick">
+    <input id="find" type="search" placeholder="Scan a barcode or type a name" aria-label="Scan a barcode or type a name" autocomplete="off" enterkeyhint="go">
+    <div id="cats" class="chips"></div>
+    <div id="tiles"></div>
+  </section>
+  <aside class="ticket" aria-label="Current sale">
+    <div id="lines"></div>
+    <div id="totals"></div>
+    <div class="pay">
+      <button id="payCash" class="go">Cash</button>
+      <button id="payCard" class="go">Card</button>
+      <button id="clearSale">Clear</button>
+    </div>
+    <p class="fine">Cards are charged on the shop's own card terminal. This only records the sale.</p>
+  </aside>
+</main>
+
+<main id="stock" hidden>
+  <div class="tools">
+    <input id="stockFind" type="search" placeholder="Search stock" aria-label="Search stock">
+    <select id="stockView" aria-label="Show">
+      <option value="all">All items</option><option value="low">At or below reorder level</option>
+      <option value="nopar">No reorder level set</option><option value="noprice">No price</option>
+    </select>
+    <button id="addItem" class="go">Add item</button>
+  </div>
+  <div class="scroll"><table id="stockTable"></table></div>
+</main>
+
+<main id="order" hidden><div id="orderBody"></div></main>
+
+<main id="report" hidden>
+  <div class="tools">
+    <select id="range" aria-label="Period"><option value="1">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select>
+    <button id="salesCsv">Download sales CSV</button>
+  </div>
+  <div id="reportBody"></div>
+</main>
+
+<main id="setup" hidden>
+  <section>
+    <h2>Shop</h2>
+    <form id="shopForm" class="grid">
+      <label>Shop name<input name="shop" maxlength="60"></label>
+      <label>Usual sales tax %<input name="tax" inputmode="decimal" placeholder="Ask the accountant"></label>
+      <button class="go">Save</button>
+    </form>
+    <p class="fine">An item can have its own tax rate. Confirm rates with the owner's accountant before using this for real sales.</p>
+  </section>
+  <section>
+    <h2>Bring in stock</h2>
+    <p>Use a Shelf Count backup (.json) or a spreadsheet (.csv). You see every count that differs before anything is saved. Use the same button for a recount to find what went missing.</p>
+    <label class="file">Choose a file<input id="importFile" type="file" accept=".json,.csv"></label>
+    <div id="importPreview"></div>
+  </section>
+  <section>
+    <h2>Backup</h2>
+    <p>Everything lives in this browser, on this device. Download a backup at the end of each day.</p>
+    <div class="row">
+      <button id="backup" class="go">Download backup</button>
+      <button id="stockCsv">Download stock CSV</button>
+      <label class="file">Restore a backup<input id="restoreFile" type="file" accept=".json"></label>
+    </div>
+  </section>
+  <section id="demoLink">
+    <h2>Show the sample shop</h2>
+    <p>It opens separately. Real stock and sales stay untouched.</p>
+    <a href="?demo">Open sample shop</a>
+  </section>
+</main>
+
+<dialog id="dlg"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="core.js?v=1"></script>
+<script src="app.js?v=2"></script>
+</body>
+</html>
