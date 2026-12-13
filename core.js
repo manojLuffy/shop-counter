@@ -53,10 +53,10 @@ const Core = (() => {
 
   const NAMES = {
     name: ["item name", "name", "item"], size: ["variation name", "variation", "size"], brand: ["brand"], sku: ["sku"],
-    barcode: ["gtin (barcode)", "gtin", "barcode", "upc"], cat: ["category", "categories", "reporting category"],
+    barcode: ["gtin (barcode)", "gtin", "barcode", "upc", "product code"], cat: ["category", "categories", "reporting category"],
     supplier: ["supplier", "default vendor name", "vendor"], price: ["price"], cost: ["unit cost", "default unit cost", "cost"],
     qty: ["current quantity", "qty", "quantity", "stock"], par: ["stock alert count", "minimum", "par"],
-    reorder: ["reorder qty", "reorder"], adult: ["age restricted 21+", "adult", "21+"], rate: ["tax rate %", "tax rate"]
+    reorder: ["reorder qty", "reorder"], adult: ["age restricted 21+", "adult", "21+"], rate: ["tax rate %", "tax rate"], archived: ["archived"]
   };
   const t = (v) => String(v ?? "").trim();
   const clean = (r) => ({
@@ -81,13 +81,15 @@ const Core = (() => {
       const p = opts.map((o) => h.indexOf(o)).find((x) => x >= 0);
       if (p !== undefined) at[f] = p;
     }
-    if (at.qty === undefined) { // some registers add the location to this column's name
-      const hits = h.map((c, p) => c.startsWith("current quantity") ? p : -1).filter((p) => p >= 0);
-      if (hits.length > 1) throw new Error("That file has stock for several locations. Keep one Current Quantity column.");
-      if (hits.length) at.qty = hits[0];
+    for (const [f, start, label] of [["qty", "current quantity", "Current Quantity"], ["par", "stock alert count", "Stock Alert Count"]]) {
+      if (at[f] !== undefined) continue; // Square adds the location to these columns' names
+      const hits = h.map((c, p) => c.startsWith(start) ? p : -1).filter((p) => p >= 0);
+      if (hits.length > 1) throw new Error(`That file has stock for several locations. Keep one ${label} column.`);
+      if (hits.length) at[f] = hits[0];
     }
     if (at.name === undefined) throw new Error("No item name column found.");
-    return rows.map((r) => clean(Object.fromEntries(Object.entries(at).map(([f, p]) => [f, r[p]])))).filter((i) => i.name);
+    const live = at.archived === undefined ? rows : rows.filter((r) => !/^(y|yes|true)$/i.test(t(r[at.archived])));
+    return live.map((r) => clean(Object.fromEntries(Object.entries(at).map(([f, p]) => [f, r[p]])))).filter((i) => i.name);
   }
 
   // Match by barcode, then SKU, then name + size. The same item twice in a file: counts add up.
@@ -118,8 +120,8 @@ const Core = (() => {
     return o;
   }
 
-  function report(sales, items, from) {
-    const live = sales.filter((s) => !s.voided && s.at >= from), by = new Map();
+  function report(sales, items, from, to = Infinity) {
+    const live = sales.filter((s) => !s.voided && s.at >= from && s.at < to), by = new Map();
     const r = { count: live.length, sub: 0, tax: 0, total: 0, cash: 0, card: 0, profit: 0, costed: 0 };
     for (const s of live) {
       r.sub += s.sub; r.tax += s.tax; r.total += s.total; r[s.pay] += s.total;
@@ -135,6 +137,56 @@ const Core = (() => {
     return r;
   }
 
+  /* ---------- planning: how fast things sell ---------- */
+  const DAY = 864e5;
+  // Units a day over the last 28 days, or since the first sale if that is sooner. Under 14 days it is a guess, so say nothing.
+  function pace(sales, now) {
+    const live = sales.filter((s) => !s.voided), first = live.reduce((a, s) => Math.min(a, s.at), Infinity);
+    const days = Math.min(28, Math.floor((now - first) / DAY) + 1), from = now - days * DAY, units = new Map(), money = new Map();
+    if (!(days >= 14)) return { ready: false, days: Number.isFinite(days) ? days : 0, rate: () => null, money };
+    for (const s of live) if (s.at > from && s.at <= now) for (const l of s.lines) if (l.itemId) {
+      units.set(l.itemId, (units.get(l.itemId) || 0) + l.qty); money.set(l.itemId, (money.get(l.itemId) || 0) + l.qty * l.price);
+    }
+    return { ready: true, days, rate: (id) => (units.get(id) || 0) / days, money };
+  }
+  // Enough to last until the delivery comes, plus 3 days of sales spare (at least 1).
+  const level = (rate, lead) => rate > 0 ? Math.ceil(rate * lead + Math.max(1, rate * 3)) : null;
+  // A = the items making the first 80% of sales money, B = the next 15%, C = the rest.
+  function classes(items, money) {
+    const total = [...money.values()].reduce((a, v) => a + v, 0), m = new Map(); let run = 0;
+    for (const i of [...items].sort((a, b) => (money.get(b.id) || 0) - (money.get(a.id) || 0))) {
+      m.set(i.id, !money.get(i.id) ? "C" : run < total * .8 ? "A" : run < total * .95 ? "B" : "C"); run += money.get(i.id) || 0;
+    }
+    return m;
+  }
+  // Count the important things often: 21+ weekly, A monthly, B every 3 months, C twice a year.
+  function toCount(items, moves, cls, now, n = 10) {
+    const last = new Map(); for (const m of moves) if (m.type === "count") last.set(m.itemId, Math.max(last.get(m.itemId) || 0, m.at));
+    const every = (i) => i.adult ? 7 : { A: 30, B: 90, C: 180 }[cls.get(i.id)] || 180;
+    return items.map((i) => ({ i, late: last.has(i.id) ? (now - last.get(i.id)) / DAY / every(i) : 1000 - every(i) / 1000 })).filter((x) => x.late >= 1)
+      .sort((a, b) => b.late - a.late).slice(0, n).map((x) => x.i);
+  }
+
+  /* ---------- prices and money ---------- */
+  const margin = (i) => i.price > 0 && i.cost !== null && i.cost !== undefined ? (i.price - i.cost) / i.price * 100 : null;
+  // The price that reaches the target, rounded up to end in 9.
+  const priceFor = (cost, target) => Math.ceil((cost / (1 - target / 100) + 1) / 10 - 1e-9) * 10 - 1;
+  const thin = (items, target) => items.filter((i) => margin(i) !== null && margin(i) < target).sort((a, b) => margin(a) - margin(b));
+  const shelf = (items) => items.reduce((a, i) => a + Math.max(0, i.qty) * (i.cost || 0), 0);
+
+  /* ---------- cash drawer ---------- */
+  // Counts everything since the last close. A sale from before it that was voided since is cash handed back.
+  function drawer(sales, moves, from, opening) {
+    const cash = sales.filter((s) => s.pay === "cash"), sum = (a, f) => a.reduce((n, x) => n + f(x), 0);
+    const live = sales.filter((s) => s.at > from && !s.voided), hand = moves.filter((m) => m.type === "cash" && m.at > from);
+    const r = { opening, cash: sum(live.filter((s) => s.pay === "cash"), (s) => s.total), card: sum(live.filter((s) => s.pay === "card"), (s) => s.total),
+      count: live.length, sub: sum(live, (s) => s.sub), tax: sum(live, (s) => s.tax), voids: sales.filter((s) => s.voided > from).length,
+      back: sum(cash.filter((s) => s.at <= from && s.voided > from), (s) => s.total),
+      paidIn: sum(hand.filter((m) => m.delta > 0), (m) => m.delta), paidOut: -sum(hand.filter((m) => m.delta < 0), (m) => m.delta) };
+    return { ...r, expected: opening + r.cash - r.back + r.paidIn - r.paidOut };
+  }
+  const dayDiff = (date, today) => Math.round((Date.parse(date + "T12:00Z") - Date.parse(today + "T12:00Z")) / DAY);
+
   // Quote every cell, and stop spreadsheet apps running text as a formula.
   const csv = (rows) => rows.map((r) => r.map((v) => {
     let s = String(v ?? "");
@@ -142,6 +194,6 @@ const Core = (() => {
     return `"${s.replace(/"/g, '""')}"`;
   }).join(",")).join("\r\n");
 
-  return { cents, num, whole, code, key, totals, isLow, suggest, parseCsv, readImport, compare, merge, report, csv };
+  return { cents, num, whole, code, key, totals, isLow, suggest, parseCsv, readImport, compare, merge, report, csv, pace, level, classes, toCount, margin, priceFor, thin, shelf, drawer, dayDiff };
 })();
 if (typeof module !== "undefined") module.exports = Core;

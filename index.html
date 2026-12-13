@@ -8,7 +8,7 @@
 <title>Shop Counter</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg">
-<link rel="stylesheet" href="style.css?v=1">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <header>
@@ -17,6 +17,7 @@
     <button role="tab" data-tab="sell">Sell</button>
     <button role="tab" data-tab="stock">Stock</button>
     <button role="tab" data-tab="order">Order <i id="lowCount"></i></button>
+    <button role="tab" data-tab="today">Today <i id="todayCount"></i></button>
     <button role="tab" data-tab="report">Report</button>
     <button role="tab" data-tab="setup">Setup</button>
   </nav>
@@ -55,9 +56,12 @@
 
 <main id="order" hidden><div id="orderBody"></div></main>
 
+<main id="today" hidden><div id="todayBody"></div></main>
+
 <main id="report" hidden>
   <div class="tools">
     <select id="range" aria-label="Period"><option value="1">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select>
+    <button id="printReport">Print</button>
     <button id="salesCsv">Download sales CSV</button>
   </div>
   <div id="reportBody"></div>
@@ -69,9 +73,10 @@
     <form id="shopForm" class="grid">
       <label>Shop name<input name="shop" maxlength="60"></label>
       <label>Usual sales tax %<input name="tax" inputmode="decimal" placeholder="Ask the accountant"></label>
+      <label>Margin to aim for %<input name="target" inputmode="decimal"></label>
       <button class="go">Save</button>
     </form>
-    <p class="fine">An item can have its own tax rate. Confirm rates with the owner's accountant before using this for real sales.</p>
+    <p class="fine">An item can have its own tax rate. In Chicago, as of December 2026, most goods are 10.5% and most groceries 1.5%. Liquor to go adds 1.5% and soft drinks have an extra tax. Have the owner's accountant confirm every rate before using this for real sales.</p>
   </section>
   <section>
     <h2>Bring in stock</h2>
@@ -96,8 +101,9 @@
 </main>
 
 <dialog id="dlg"></dialog>
+<div id="paper"></div>
 <div id="toast" role="status" aria-live="polite"></div>
-<script src="core.js?v=1"></script>
-<script src="app.js?v=2"></script>
+<script src="core.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

@@ -80,3 +80,6 @@ dialog .row{margin:16px 0 0}
   #lines{max-height:none}
   nav button{padding:9px 11px}
 }
+#paper{display:none}
+.bad{color:#a82020!important;font-weight:700}
+@media print{@page{size:letter;margin:.5in}body{background:#fff}body>*:not(#paper){display:none!important}#paper{display:block;font-size:14px}#paper h1{font-size:24px;margin:0 0 4px}#paper h2{margin:18px 0 4px}#paper table{margin-bottom:6px}#paper td,#paper th{padding:5px 8px 5px 0}tr{break-inside:avoid}}
