@@ -1,0 +1,13 @@
+{
+  "name": "shop-counter",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Tablet register and stock tool for small shops. Runs in the browser, keeps all data on the device.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

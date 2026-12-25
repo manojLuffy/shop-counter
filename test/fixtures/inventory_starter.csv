@@ -1,0 +1,6 @@
+Item Name,Variation Name,SKU,GTIN (barcode),Category,Supplier,Price,Unit Cost,Current Quantity,Stock Alert Count,Reorder Qty,Sell on DoorDash,Age Restricted 21+,Notes
+EXAMPLE Lager 12-pack,12 oz cans,BEER-0001,,Beer,[distributor],,,,6,12,Y,Y,sample row - replace
+EXAMPLE Red wine,750 ml,WINE-0001,,Wine,[distributor],,,,4,6,Y,Y,sample row - replace
+EXAMPLE Bag of ice,10 lb,ICE-0001,,Cold drinks,[ice vendor],,,,10,30,Y,N,sample row - replace
+EXAMPLE Large eggs,Dozen,GROC-0001,,Pantry,[grocery wholesaler],,,,6,12,Y,N,sample row - replace
+EXAMPLE Potato chips,Family size,SNACK-0001,,Snacks,[snack vendor],,,,8,24,Y,N,sample row - replace
