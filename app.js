@@ -128,7 +128,11 @@
     if (!cats.includes(cat)) cat = "";
     $("#cats").innerHTML = ["", ...cats].map((c) => `<button data-c="${esc(c)}" class="${c === cat ? "on" : ""}">${c ? `<span class="ic k${look(c).k}">${look(c).icon}</span>` : ""}${esc(c || "All")}</button>`).join("") + `<button data-other>Other item</button>`;
     const q = $("#find").value.trim();
-    $("#tiles").innerHTML = items.filter((i) => (!cat || i.cat === cat) && match(i, q)).slice(0, 120).map((i) => {
+    const matches = items.filter((i) => (!cat || i.cat === cat) && match(i, q));
+    const shown = matches.slice(0, 120);
+    const hint = shown.length < matches.length ? `Showing ${shown.length} of ${matches.length}. Type a name to narrow it down.` : "";
+    if ($("#sellLimit").textContent !== hint) $("#sellLimit").textContent = hint;
+    $("#tiles").innerHTML = shown.map((i) => {
       const left = i.qty - inCart(i.id);
       return `<button data-id="${esc(i.id)}" class="k${look(i.cat).k}"><span class="top">${badge(i)}<span class="nm">${esc(i.name)}<small>${esc(i.size)}${i.adult ? " · 21+" : ""}</small></span></span>
         <span class="foot">${i.price === null ? "No price" : usd(i.price)}<small class="${left <= (i.par ?? 0) ? "low" : ""}">${left} left</small></span></button>`;
