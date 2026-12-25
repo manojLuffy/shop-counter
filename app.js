@@ -89,7 +89,11 @@
   /* ---------- tabs ---------- */
   function draw() {
     document.querySelectorAll("main").forEach((m) => { m.hidden = m.id !== tab; });
-    document.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
+    document.querySelectorAll("[data-tab]").forEach((b) => {
+      const on = b.dataset.tab === tab;
+      b.setAttribute("aria-selected", String(on));
+      b.tabIndex = on ? 0 : -1;
+    });
     $("#shop").textContent = (demo ? cfg.shop.replace(" (sample)", "") : cfg.shop) || "Shop Counter"; // the Sample tag says it on screen; printed sheets keep the word
     $("#lowCount").textContent = items.filter(Core.isLow).length || "";
     $("#todayCount").textContent = expiring().filter((x) => x.days <= 7).length || "";
@@ -99,6 +103,19 @@
     const b = e.target.closest("[data-tab]"); if (!b) return;
     tab = b.dataset.tab; draw();
     scrollTo(0, 0); if (tab === "sell") ready();
+  };
+  $("nav").onkeydown = (e) => {
+    const list = [...$("nav").querySelectorAll('[role="tab"]')];
+    const i = list.indexOf(e.target.closest('[role="tab"]'));
+    if (i < 0) return;
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    let next = -1;
+    if (step) next = (i + step + list.length) % list.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = list.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    tab = list[next].dataset.tab; draw(); list[next].focus();
   };
 
   /* ---------- dialogs ---------- */
