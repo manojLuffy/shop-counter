@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shop Counter sale test</title>
+<h1>Sale and void</h1>
+<p>Run in a fresh browser profile. Each run adds one item and a voided sale to the sample shop.</p>
+<button id="run">Run test</button>
+<p id="result" role="status">Ready</p>
+<iframe title="Sample shop" style="width:100%;height:70vh;border:0"></iframe>
+
+<script>
+const frame = document.querySelector("iframe");
+const result = document.querySelector("#result");
+const run = document.querySelector("#run");
+const find = (selector) => frame.contentDocument.querySelector(selector);
+
+async function waitFor(step, check) {
+  result.textContent = step;
+  const end = performance.now() + 5000;
+  while (!check()) {
+    if (performance.now() >= end) {
+      const error = find("#dlg[open] .err")?.textContent;
+      throw new Error(error || "Timed out waiting for " + step);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
+}
+
+function click(selector) {
+  const button = find(selector);
+  if (!button || button.disabled || !button.getClientRects().length) {
+    throw new Error("Button unavailable: " + selector);
+  }
+  button.click();
+}
+
+async function submit(label) {
+  const selector = "#dlg[open] button.go";
+  if (find(selector)?.textContent !== label) throw new Error("Expected " + label);
+  click(selector);
+  await waitFor(label, () => !find("#dlg[open]"));
+}
+
+async function testSale() {
+  const name = "Sale test " + Date.now();
+  // A fresh frame clears any cart from a previous run. Never reset the shop.
+  const previous = frame.contentDocument;
+  frame.src = "../?demo";
+  await waitFor("sample shop", () => frame.contentDocument !== previous &&
+    find("#demoBar:not([hidden])") && find("#tiles button[data-id]"));
+
+  function checkStock(expected) {
+    click('[data-tab="stock"]');
+    const row = find('[data-edit][aria-label="Edit ' + name + '"]')?.closest("tr");
+    const count = row?.querySelector('[data-l="In stock"]')?.textContent;
+    if (count !== String(expected)) throw new Error("Expected " + expected + " in stock, got " + (count ?? "no item"));
+  }
+
+  click('[data-tab="stock"]');
+  click("#addItem");
+  find('#dlg [name="itemName"]').value = name;
+  find('#dlg [name="price"]').value = "1.25";
+  find('#dlg [name="qty"]').value = "3";
+  await submit("Save item");
+  checkStock(3);
+
+  click('[data-tab="sell"]');
+  find("#find").value = name;
+  find("#find").dispatchEvent(new Event("input"));
+  if (find("#tiles .nm")?.textContent.trim() !== name) throw new Error("Saved item missing from Sell");
+  click("#tiles button[data-id]");
+  click("#payCash");
+  await submit("Save sale");
+  checkStock(2);
+
+  click('[data-tab="report"]');
+  const rows = frame.contentDocument.querySelectorAll("#reportBody tr");
+  const sale = [...rows].find((row) => row.querySelector(".last")?.textContent === "1 " + name);
+  const undo = sale?.querySelector("[data-void]");
+  if (!undo) throw new Error("New sale missing from Report");
+  undo.click();
+  await submit("Void sale");
+  checkStock(3);
+}
+
+run.onclick = async () => {
+  run.disabled = true;
+  try {
+    await testSale();
+    result.textContent = "PASS — stock went from 3 to 2 and back to 3.";
+  } catch (error) {
+    result.textContent = "FAIL — " + error.message;
+  } finally {
+    run.disabled = false;
+  }
+};
+</script>
+</html>
