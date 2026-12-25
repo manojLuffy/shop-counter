@@ -13,6 +13,12 @@ Say what you pressed, what you expected and what happened, plus the device and b
 3. Run `npm test`.
 4. Try it by pressing the real buttons at tablet and phone widths. An early version had passing tests and a Save button that did nothing.
 
+To check the whole sale in a browser, serve the folder and open `/test/sale.html`
+in a fresh browser profile. Press **Run test**. The test adds an item, sells one
+for cash and voids that sale. It should report **PASS** with stock going from
+3 to 2 and back to 3. Each run leaves the item and the voided sale in the
+sample shop. This browser check runs separately from `npm test`.
+
 Some rules that keep it dependable:
 
 - **No dependencies and no build step.** The files in the repo are the files the browser runs.
