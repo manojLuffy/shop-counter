@@ -14,17 +14,17 @@
 <header>
   <b id="shop">Shop Counter</b>
   <span id="demoBar" hidden><span class="tag" title="Made-up items and sales">Sample</span><button id="demoReset">Reset sample</button></span>
-  <nav role="tablist">
-    <button role="tab" data-tab="sell"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h2l2.4 11h10.2L20 7H6"/><circle cx="9" cy="19" r="1.5"/><circle cx="16" cy="19" r="1.5"/></svg>Sell</button>
-    <button role="tab" data-tab="stock"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8"/></svg>Stock</button>
-    <button role="tab" data-tab="order"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h11v10H3zM14 10h4l3 3v3h-7"/><circle cx="7.5" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/></svg>Order <i id="lowCount"></i></button>
-    <button role="tab" data-tab="today"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M9 15l2 2 4-4"/></svg>Today <i id="todayCount"></i></button>
-    <button role="tab" data-tab="report"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 17v-5M12 17V6M17 17v-8"/></svg>Report</button>
-    <button role="tab" data-tab="setup"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Setup</button>
+  <nav role="tablist" aria-label="Sections">
+    <button type="button" role="tab" id="tab-sell" aria-controls="sell" aria-selected="true" tabindex="0" data-tab="sell"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h2l2.4 11h10.2L20 7H6"/><circle cx="9" cy="19" r="1.5"/><circle cx="16" cy="19" r="1.5"/></svg>Sell</button>
+    <button type="button" role="tab" id="tab-stock" aria-controls="stock" aria-selected="false" tabindex="-1" data-tab="stock"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8"/></svg>Stock</button>
+    <button type="button" role="tab" id="tab-order" aria-controls="order" aria-selected="false" tabindex="-1" data-tab="order"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h11v10H3zM14 10h4l3 3v3h-7"/><circle cx="7.5" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/></svg>Order <i id="lowCount"></i></button>
+    <button type="button" role="tab" id="tab-today" aria-controls="today" aria-selected="false" tabindex="-1" data-tab="today"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M9 15l2 2 4-4"/></svg>Today <i id="todayCount"></i></button>
+    <button type="button" role="tab" id="tab-report" aria-controls="report" aria-selected="false" tabindex="-1" data-tab="report"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 17v-5M12 17V6M17 17v-8"/></svg>Report</button>
+    <button type="button" role="tab" id="tab-setup" aria-controls="setup" aria-selected="false" tabindex="-1" data-tab="setup"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Setup</button>
   </nav>
 </header>
 
-<main id="sell" hidden>
+<main id="sell" role="tabpanel" aria-labelledby="tab-sell" hidden>
   <section class="pick">
     <input id="find" type="search" placeholder="Scan a barcode or type a name" aria-label="Scan a barcode or type a name" autocomplete="off" enterkeyhint="go">
     <div id="cats" class="chips"></div>
@@ -43,7 +43,7 @@
   </aside>
 </main>
 
-<main id="stock" hidden>
+<main id="stock" role="tabpanel" aria-labelledby="tab-stock" hidden>
   <div class="tools">
     <input id="stockFind" type="search" placeholder="Search stock" aria-label="Search stock">
     <select id="stockView" aria-label="Show">
@@ -55,11 +55,11 @@
   <div class="scroll"><table id="stockTable" class="cards"></table></div>
 </main>
 
-<main id="order" hidden><div id="orderBody"></div></main>
+<main id="order" role="tabpanel" aria-labelledby="tab-order" hidden><div id="orderBody"></div></main>
 
-<main id="today" hidden><div id="todayBody"></div></main>
+<main id="today" role="tabpanel" aria-labelledby="tab-today" hidden><div id="todayBody"></div></main>
 
-<main id="report" hidden>
+<main id="report" role="tabpanel" aria-labelledby="tab-report" hidden>
   <div class="tools reportTools">
     <select id="range" aria-label="Period"><option value="1">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last 365 days</option></select>
     <button id="printReport">Print</button>
@@ -68,7 +68,7 @@
   <div id="reportBody"></div>
 </main>
 
-<main id="setup" hidden>
+<main id="setup" role="tabpanel" aria-labelledby="tab-setup" hidden>
   <section>
     <h2>Shop</h2>
     <form id="shopForm" class="grid">
@@ -106,6 +106,6 @@
 <div id="done" role="status" aria-live="polite"></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="core.js?v=6"></script>
-<script src="app.js?v=6"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>
