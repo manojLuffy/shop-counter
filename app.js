@@ -89,7 +89,11 @@
   /* ---------- tabs ---------- */
   function draw() {
     document.querySelectorAll("main").forEach((m) => { m.hidden = m.id !== tab; });
-    document.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
+    document.querySelectorAll("[data-tab]").forEach((b) => {
+      const on = b.dataset.tab === tab;
+      b.setAttribute("aria-selected", String(on));
+      b.tabIndex = on ? 0 : -1;
+    });
     $("#shop").textContent = (demo ? cfg.shop.replace(" (sample)", "") : cfg.shop) || "Shop Counter"; // the Sample tag says it on screen; printed sheets keep the word
     $("#lowCount").textContent = items.filter(Core.isLow).length || "";
     $("#todayCount").textContent = expiring().filter((x) => x.days <= 7).length || "";
@@ -99,6 +103,19 @@
     const b = e.target.closest("[data-tab]"); if (!b) return;
     tab = b.dataset.tab; draw();
     scrollTo(0, 0); if (tab === "sell") ready();
+  };
+  $("nav").onkeydown = (e) => {
+    const list = [...$("nav").querySelectorAll('[role="tab"]')];
+    const i = list.indexOf(e.target.closest('[role="tab"]'));
+    if (i < 0) return;
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    let next = -1;
+    if (step) next = (i + step + list.length) % list.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = list.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    tab = list[next].dataset.tab; draw(); list[next].focus();
   };
 
   /* ---------- dialogs ---------- */
@@ -128,7 +145,11 @@
     if (!cats.includes(cat)) cat = "";
     $("#cats").innerHTML = ["", ...cats].map((c) => `<button data-c="${esc(c)}" class="${c === cat ? "on" : ""}">${c ? `<span class="ic k${look(c).k}">${look(c).icon}</span>` : ""}${esc(c || "All")}</button>`).join("") + `<button data-other>Other item</button>`;
     const q = $("#find").value.trim();
-    $("#tiles").innerHTML = items.filter((i) => (!cat || i.cat === cat) && match(i, q)).slice(0, 120).map((i) => {
+    const matches = items.filter((i) => (!cat || i.cat === cat) && match(i, q));
+    const shown = matches.slice(0, 120);
+    const hint = shown.length < matches.length ? `Showing ${shown.length} of ${matches.length}. Type a name to narrow it down.` : "";
+    if ($("#sellLimit").textContent !== hint) $("#sellLimit").textContent = hint;
+    $("#tiles").innerHTML = shown.map((i) => {
       const left = i.qty - inCart(i.id);
       return `<button data-id="${esc(i.id)}" class="k${look(i.cat).k}"><span class="top">${badge(i)}<span class="nm">${esc(i.name)}<small>${esc(i.size)}${i.adult ? " · 21+" : ""}</small></span></span>
         <span class="foot">${i.price === null ? "No price" : usd(i.price)}<small class="${left <= (i.par ?? 0) ? "low" : ""}">${left} left</small></span></button>`;
